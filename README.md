@@ -65,3 +65,44 @@ Next: implement native first-person rendering of true Doom linedefs and
 multi-height sectors, then integrate movement, native input-state round trips,
 dynamic doors, combat, enemy state, sprites, pickups and an exit. Make every
 milestone independently reproducible before expanding scope.
+
+## Milestone 2: native textured first-person view
+
+![Actual 96×72 native TrueType framebuffer, scaled for readability](dist/preview.png)
+
+`doom-view.ttf` is a real native 2.5D proof of concept, operating on original
+Doom-format linedefs rather than a Wolfenstein-style tile map. It casts
+perspective rays against the static blocking lines, uses native BSP traversal
+to determine the starting player's sector floor/ceiling, projects wall heights,
+and samples a texture atlas including walls and flats in TrueType bytecode.
+The atlas is sourced from 218 explicitly selected Freedoom art/config files,
+not music or audio. Its 157 32×32 texture tiles and palette/shade lookup are
+stored inside the font's standard `cvt ` table.
+
+A 96×72 screen is emitted as six strips of 16 columns of palette index
+values in the Y coordinates of the native glyph outlines. The split stays
+inside FreeType's instruction-execution ceiling. The browser uses stock
+FreeType WASM and merely copies those 6,912 palette indexes into its canvas.
+The controls produce signed movement/turn inputs; all movement and collision
+are native. Both fonts execute in a standard native FreeType installation.
+
+- Independent ray-depth comparison: 7,680 actual map rays, all agree to
+  integer precision (93 tie cases); 138,240 native pixels checked in range.
+- Native browser-style WASM replay: 20 distinct rendered frames after 20
+  native state ticks, average view render about 90 ms on the cloud test CPU.
+  Actual mobile performance will vary; optimization is still underway.
+- Virtual left and right thumb sticks plus desktop WASD/arrow controls.
+- **Not finished:** the initial view displays nearest conservative static
+  blocking walls and starting-sector floor/ceiling textures. We have not yet
+  implemented multi-height portal span rendering, dynamic doors, weapon and
+  enemy sprites, pickups, combat, or the level exit.
+
+```sh
+python src/build_art_atlas.py  # uses the bundled source-art archive
+python src/native_view.py assets/freedoom-e1m1.wad dist/doom-view.ttf
+python tests/verify_view.py
+npm install
+node tests/verify_wasm.mjs dist/doom-state.ttf dist/doom-view.ttf
+```
+
+[Open the browser exploration prototype](https://yaosio.github.io/doom-native-ttf/dist/index.html)
