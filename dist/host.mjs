@@ -7,6 +7,7 @@ let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
 const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=19'),getBytes('doom-view.ttf?v=19'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=19').then(r=>r.json()),fetch('view-schema.json?v=19').then(r=>r.json())]);
+const paletteBytes=new Uint8Array(1024);for(let i=0;i<256;i++){paletteBytes.set(palette[i],4*i);paletteBytes[4*i+3]=255;}const rgba=new Uint32Array(paletteBytes.buffer);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const presets=viewSchema.presets;let qualityIndex=presets.findIndex(p=>p.key===viewSchema.default);const qualityCache=new Map([['high',{face:view,bytes:viewBytes}]]);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
@@ -96,11 +97,22 @@ function serialRender(face,axis,w,h,bases){
 }
 async function parallelRender(axis,w,h,preset,workerCount){
  const font=preset.key,bytes=qualityCache.get(font).bytes,cols=w/TILE,n=Math.min(workerCount,pool.length,cols);
- return await Promise.all(pool.slice(0,n).map(async(s,i)=>{
-  const indices=Array.from({length:Math.ceil((cols-i)/n)},(_,j)=>i+j*n),payload={font,axis,height:h,tile:TILE,indices,bases:preset.bases};
+ async function batch(s,indices){
+  const payload={font,axis,height:h,tile:TILE,indices,bases:preset.bases};
   if(!s.loaded.has(font))payload.bytes=bytes;
   const result=await s.run(payload);s.loaded.add(font);return result;
- }));
+ }
+ // Original resolution only: distribute small, far-apart strip batches
+ // dynamically. A fast core immediately claims the next batch instead
+ // of waiting on the slowest worker's fixed share. Exact same glyphs.
+ if(cols===40 && n>=4 && pool.slice(0,n).every(s=>s.loaded.has(font))){
+  const order=Array.from({length:cols},(_,i)=>(i*13)%cols),chunks=[];let next=0;
+  await Promise.all(pool.slice(0,n).map(async s=>{
+   while(next<cols){const indices=order.slice(next,next+2);next+=2;chunks.push(await batch(s,indices));}
+  }));
+  return chunks;
+ }
+ return await Promise.all(pool.slice(0,n).map((s,i)=>batch(s,Array.from({length:Math.ceil((cols-i)/n)},(_,j)=>i+j*n))));
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
@@ -109,12 +121,12 @@ function nativeFrame(){
   try{
    const chunks=workers?await parallelRender(axis,w,h,preset,workers):serialRender(face,axis,w,h,preset.bases);
    if(rev!==generation){dirty=true;return;}
-   const bitmap=ctx.createImageData(w,h);
+   const bitmap=ctx.createImageData(w,h);const packed=new Uint32Array(bitmap.data.buffer);
    for(const chunk of chunks){
     const strips=chunk.indices||Array.from({length:chunk.last-chunk.first},(_,i)=>chunk.first+i);
     for(let j=0;j<strips.length;j++)for(let y=0;y<h;y++)for(let x=0;x<TILE;x++){
-     const v=chunk.pixels[j*h*TILE+y*TILE+x],rgb=palette[v];if(!rgb)throw Error('Unexpected native palette index '+v);
-     const i=((h-1-y)*w+strips[j]*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
+     const v=chunk.pixels[j*h*TILE+y*TILE+x];
+     packed[(h-1-y)*w+strips[j]*TILE+x]=rgba[v];
     }
    }
    ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;

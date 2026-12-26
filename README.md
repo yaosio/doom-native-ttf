@@ -429,3 +429,13 @@ These are cloud CPU timings, not measured phone FPS.
 The compiler emits per-font schema sidecars separately from the four-quality
 browser manifest, preventing a font rebuild from overwriting that manifest.
 Run the all-resolution worker test before publishing a release.
+
+The browser now dynamically distributes pairs of scattered strips in original
+320×200 mode once the worker fonts are loaded. This is only host scheduling
+of identical native glyphs, not a second renderer. In a six-worker Node WASM
+benchmark over 46 actual combat states, average fixed-share times were
+41.2, 38.7, and 34.8 ms; two-strip dynamic batches took 34.6 and 35.3 ms
+(each had identical native pixels). Device/core scheduling varies.
+The browser also copies a packed RGBA palette value rather than four writes
+per pixel; this is only pixel transport. Lower resolutions and initial font
+load retain the simpler fixed-share dispatch.
