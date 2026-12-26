@@ -170,3 +170,22 @@ node tests/verify_game_wasm.mjs
 
 The older verification scripts target the earlier static/portal builds,
 not the new dynamic font ABI.
+
+## Milestone 5: native texture optimization and parallel rendering
+
+All native texture calculations still run in TrueType bytecode. We avoid
+repeating invariant wall-span horizontal texture coordinates and lighting,
+wrap integral texture coordinates using fixed-point floor/modular arithmetic,
+and write directly into outline points instead of a separate pixel buffer.
+A comparison of 32 positions/angles produced **393,216 identical pixels**;
+mean system FreeType time went from 167 to 140 ms. The stock WASM benchmark
+over 12 moving/turning frames changed from 120 to 101 ms (96×72) and from
+187 to 153 ms (128×96).
+
+The optional parallel host uses up to four independent standard FreeType
+instances in web workers. Each receives identical opaque state axes, loads
+only its assigned glyph strips, and returns their native palette indices.
+No rendering or game logic was moved out of the font. Parallel speed varies
+by CPU and browser; "Render: single" provides a fallback and comparison.
+The main thread continues reading input and ticking the native simulation
+while workers build a frame, improving control responsiveness.

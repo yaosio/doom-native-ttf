@@ -27,10 +27,11 @@ COS,SIN,OFFSETS=64,320,576
 TS,CURX,CURY,RX,RY,MOD,ATX,ATY,TV=range(900,909)
 SAVED_FIRST,TESTONLY,OVERFLOW,TF,TC,LASTLINE=909,910,911,912,913,914
 PIXBUF=1000
-DHEIGHT=917;MISS=918;JITTER=919;DOORBASE=1200
+DHEIGHT=917;MISS=918;JITTER=919;TBASE=920;SBASE=921;POINT=922;DOORBASE=1200
 WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
 FILL_BASE=8
-BND_BASE=15
+FLATTEX=15
+BND_BASE=16
 def div(a,b):return a+b+op('DIV')
 def mn(a,b):return a+b+op('MIN')
 def mx(a,b):return a+b+op('MAX')
@@ -115,34 +116,47 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  # Inputs texture offset, world X,Y, wrap width,height. Result is shaded index.
  a=wr(RY)+wr(RX)+wr(CURY)+wr(CURX)+wr(TS)
  def tiled(reg,period):
-  v=rd(reg);p=rd(period)
-  code=put(MOD,sub(v,mul(div(v,p)+op('FLOOR'),p)))
-  code+=rd(MOD)+push(0)+op('LT')+op('IF')+put(MOD,add(rd(MOD),p))+op('EIF')
-  code+=rd(MOD)+p+op('GTEQ')+op('IF')+put(MOD,sub(rd(MOD),p))+op('EIF')
-  return code+clamp(mul(div(prod(rd(MOD),push(32)),p)+op('FLOOR'),push(1)),0,31)
+  # floor(32*v/period) modulo 32, without a wrap-division and branch.
+  # All atlas periods are multiples of 8, so 26.6 truncation cannot lose
+  # the negative fractional part for these integral world coordinates.
+  scaled=mul(div(mul(rd(reg),push(2048)),rd(period))+op('FLOOR'),push(2))
+  return div(scaled+op('DUP')+op('FLOOR')+op('SUB'),push(128))
  a+=put(ATX,tiled(CURX,RX))+put(ATY,tiled(CURY,RY))
  a+=put(TV,add(add(rd(TS),mul(rd(ATY),push(32*64))),rd(ATX))+op('RCVT'))
  a+=add(add(imm(shadebase),mul(rd(SHADE),push(256*64))),rd(TV))+op('RCVT')
  f+=define(TEX,a)
+ # For flat textures wrapping at 64 units, FLOOR already supplies the
+ # integral multiple of 64, with exact behavior even for negatives.
+ def flatcoord(reg):return div(sub(rd(reg),rd(reg)+op('FLOOR')),push(128))
+ a=wr(CURY)+wr(CURX)+wr(TS)
+ a+=add(add(rd(TS),mul(flatcoord(CURY),push(2048))),flatcoord(CURX))+op('RCVT')+wr(TV)
+ a+=add(add(imm(shadebase),mul(rd(SHADE),push(16384))),rd(TV))+op('RCVT')
+ f+=define(FLATTEX,a)
  def flat_sample(sec,texreg,sign):
   d=sub(rd(EYE),rd(sec)) if sign<0 else sub(rd(sec),rd(EYE))
   denom=sub(push(height//2),rd(ROW)) if sign<0 else sub(rd(ROW),push(height//2))
   aa=put(FLDIST,clamp(div(prod(d,push(focal)),mul(mx(denom,push(1)),push(4096))),1,WORLD_FAR))
   aa+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(FLDIST),push(384))+op('FLOOR'),push(1))),1,7))
-  aa+=put(PIX,rd(texreg)+add(rd(X),mul(mul(rd(DX),rd(FLDIST)),push(8)))+add(rd(Y),mul(mul(rd(DY),rd(FLDIST)),push(8)))+push(64,64,TEX)+op('CALL'))
+  aa+=put(PIX,rd(texreg)+add(rd(X),mul(mul(rd(DX),rd(FLDIST)),push(8)))+add(rd(Y),mul(mul(rd(DY),rd(FLDIST)),push(8)))+call(FLATTEX))
   return aa
  a=rd(MODE)+push(0)+op('EQ')+op('IF')+flat_sample(SF,FFLAT,-1)
  a+=op('ELSE')+rd(MODE)+push(1)+op('EQ')+op('IF')+flat_sample(SC,CFLAT,1)+op('ELSE')
  a+=put(TY,add(rd(EYE),div(prod(sub(rd(ROW),push(height//2)),rd(BEST)),push(focal*256))))
- a+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(BEST),push(1536))+op('FLOOR'),push(1))),1,7))
- a+=put(PIX,rd(TB)+add(rd(U),rd(OX))+add(sub(rd(SC),rd(TY)),rd(OY))+rd(TW)+rd(TH)+call(TEX))
+ a+=put(CURY,add(sub(rd(SC),rd(TY)),rd(OY)))
+ a+=put(TV,add(rd(TBASE),mul(tiled(CURY,RY),push(2048)))+op('RCVT'))
+ a+=put(PIX,add(rd(SBASE),rd(TV))+op('RCVT'))
  a+=op('EIF')+op('EIF')
- a+=add(push(PIXBUF),rd(ROW))+rd(PIX)+op('WS')+put(ROW,add(rd(ROW),push(1)))
+ a+=rd(POINT)+rd(PIX)+op('SCFS')+put(POINT,add(rd(POINT),push(TILE)))+put(ROW,add(rd(ROW),push(1)))
  f+=define(FILLPIX,a)
  # Mode, lo, hi. Native loops draw only newly discovered visible spans.
  a=wr(HI)+wr(LO)+wr(MODE)
  a+=rd(TESTONLY)+op('NOT')+rd(LO)+rd(HI)+op('LT')+op('AND')+op('IF')
- a+=put(ROW,rd(LO))+put(915,sub(rd(HI),rd(LO)))
+ a+=put(ROW,rd(LO))+put(POINT,add(mul(rd(LO),push(TILE*64)),sub(rd(COL),rd(STARTCOL))))+put(915,sub(rd(HI),rd(LO)))
+ a+=rd(MODE)+push(2)+op('EQ')+op('IF')
+ a+=put(CURX,add(rd(U),rd(OX)))+put(RX,rd(TW))+put(RY,rd(TH))
+ a+=put(TBASE,add(rd(TB),tiled(CURX,RX)))
+ a+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(BEST),push(1536))+op('FLOOR'),push(1))),1,7))
+ a+=put(SBASE,add(imm(shadebase),mul(rd(SHADE),push(16384))))+op('EIF')
  for k in reversed(range(7)):
   n=1<<k;a+=rd(915)+push(n)+op('GTEQ')+op('IF')+call(FILL_BASE+k)+put(915,sub(rd(915),push(n)))+op('EIF')
  a+=op('EIF')
@@ -182,16 +196,14 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))+put(MISS,push(0))
  f+=define(RAYSET,a)
  a=put(JITTER,push(0))+call(RAYSET)
- # Clear visible-row framebuffer to zero; otherwise each successful span
- # overwrites it exactly once. Overflow is explicitly visible in debug.
- for row in range(height):a+=put(PIXBUF+row,push(0))
+ # Native span fills write their palette indices directly to the output
+ # glyph. Any corner retry overwrites the entire column.
  a+=(call(STEP))*MAX_PORTALS
  # Degenerate vertex crossings: retry the entire column with tiny subpixel perturbations.
  for jit in (2,-3,5):
   a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+op('EIF')
  a+=rd(CL)+rd(CH)+op('LT')+op('IF')+put(OVERFLOW,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+op('EIF')
- # Glyph stores a row-major tile. Pixels are already complete palette indices.
- for row in range(height):a+=add(push(row*TILE),sub(rd(COL),rd(STARTCOL)))+rd(PIXBUF+row)+op('SCFS')
+ # Glyph stores a row-major tile; span fills have already written it.
  a+=put(COL,add(rd(COL),push(1)));f+=define(COLUMN,a)
  setup=['SVTCA[0]']+op('GETVARIATION')
  for i in reversed(range(len(doors))):setup+=wr(DOORBASE+i)

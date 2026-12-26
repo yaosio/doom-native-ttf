@@ -5,7 +5,7 @@ const status=document.querySelector('#status'),canvas=document.querySelector('#v
 let W=128,H=96;const TILE=8;
 const ft=await initFreeType(),m=ft.module;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=6'),getBytes('doom-view.ttf?v=6'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=6').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=7'),getBytes('doom-view.ttf?v=7'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=7').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc((10+schema.doors)*4);
 function axes(font,values){
@@ -42,18 +42,60 @@ function input(){
  Math.max(-1,Math.min(1,k('ArrowRight')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
 }
 function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;axes(sim,[...state.slice(0,3),...cmd,use,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,7+schema.doors);dirty=dirty||p.some((v,i)=>v!==state[i]);state=p;blocked=p[3];tickMs=performance.now()-begin;}
-function nativeFrame(){const begin=performance.now();axes(view,[...state.slice(0,3),...state.slice(7)]);const bitmap=ctx.createImageData(W,H);
- for(let strip=0;strip<W/TILE;strip++){
-  const values=outline(view,0xe310+strip,TILE*H);
-  for(let y=0;y<H;y++)for(let x=0;x<TILE;x++){
-   const v=values[y*TILE+x],rgb=palette[v];if(!rgb)throw Error('Unexpected native palette index '+v);
-   const i=((H-1-y)*W+strip*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
-  }
- }
- ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;dirty=false;
- status.textContent='Native FreeType '+ft.version().join('.')+' • state '+state.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(blocked?' • wall blocked':'')+(state[6]?' • EXIT REACHED':'')+' • '+W+'×'+H;
+// Run independent native-font glyphs concurrently, never game logic.
+let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0;
+function workerSlot(){
+ const worker=new Worker(new URL('./view-worker.mjs?v=7',import.meta.url),{type:'module'});
+ const queue=new Map(),loaded=new Set();
+ worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
+ worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
+ return {worker,loaded,run(payload){return new Promise((resolve,reject)=>{const id=++requestId,timer=setTimeout(()=>{queue.delete(id);reject(Error('Renderer worker timed out'));},15000);queue.set(id,{resolve,reject,timer});worker.postMessage({id,...payload});});}};
 }
-document.querySelector('#reset').addEventListener('click',()=>{state=fresh();dirty=true;});
+async function initializeWorkers(){
+ if(typeof Worker==='undefined')return;
+ const n=Math.min(4,Math.max(1,navigator.hardwareConcurrency||2));if(n<2)return;
+ const slots=[];
+ try{
+  for(let i=0;i<n;i++)slots.push(workerSlot());
+  await Promise.all(slots.map(async s=>{await s.run({font:'high',bytes:viewBytes});s.loaded.add('high');}));
+  pool=slots;dirty=true;
+ }catch(e){slots.forEach(s=>s.worker.terminate());console.warn('Parallel rendering unavailable',e);}
+}
+function serialRender(face,axis,w,h){
+ axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,pixels:outline(face,0xe310+strip,TILE*h)}));
+}
+async function parallelRender(axis,w,h){
+ const font=w===128?'high':'fast',bytes=w===128?viewBytes:fastBytes,cols=w/TILE,n=Math.min(pool.length,cols);
+ return await Promise.all(pool.slice(0,n).map(async(s,i)=>{
+  const first=Math.floor(i*cols/n),last=Math.floor((i+1)*cols/n),payload={font,axis,height:h,tile:TILE,first,last};
+  if(!s.loaded.has(font))payload.bytes=bytes;
+  const result=await s.run(payload);s.loaded.add(font);return result;
+ }));
+}
+function nativeFrame(){
+ if(pending)return;pending=true;dirty=false;
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7)],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
+ (async()=>{
+  try{
+   const chunks=workers?await parallelRender(axis,w,h):serialRender(face,axis,w,h);
+   if(rev!==generation){dirty=true;return;}
+   const bitmap=ctx.createImageData(w,h);
+   for(const chunk of chunks)for(let strip=chunk.first;strip<chunk.last;strip++)for(let y=0;y<h;y++)for(let x=0;x<TILE;x++){
+    const v=chunk.pixels[(strip-chunk.first)*h*TILE+y*TILE+x],rgb=palette[v];if(!rgb)throw Error('Unexpected native palette index '+v);
+    const i=((h-1-y)*w+strip*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
+   }
+   ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;
+   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single');
+  }catch(err){
+   if(workers){parallel=false;pool.forEach(s=>s.worker.terminate());pool=[];document.querySelector('#parallel').textContent='Render: single';dirty=true;}
+   else status.textContent='Native renderer rejected a glyph: '+err;
+   console.error(err);
+  }finally{pending=false;}
+ })();
+}
+document.querySelector('#parallel').addEventListener('click',e=>{parallel=!parallel;if(parallel&&!pool.length){initializeWorkers();}generation++;dirty=true;e.target.textContent=parallel?'Render: parallel':'Render: single';});
+initializeWorkers();
+document.querySelector('#reset').addEventListener('click',()=>{state=fresh();generation++;dirty=true;});
 document.querySelector('#landscape').addEventListener('click',async()=>{
  try{
   if(!document.fullscreenElement && document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen({navigationUI:'hide'});
@@ -64,8 +106,8 @@ document.querySelector('#landscape').addEventListener('click',async()=>{
 let fastView=null,highView=view,qualityBusy=false;
 document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
- try{if(W===128){if(!fastView){fastView=ft.newFace(await getBytes('doom-view-fast.ttf?v=6'));fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
- else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
+ try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=7');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
+ else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;generation++;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();
 function loop(now){
