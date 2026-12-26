@@ -36,7 +36,7 @@ function input(){
  const k=(...v)=>v.some(x=>keys.has(x))?1:0;
  return [Math.max(-1,Math.min(1,k('KeyW','ArrowUp')-k('KeyS','ArrowDown')-dead(sticks.left[1]))),
  Math.max(-1,Math.min(1,k('KeyD')-k('KeyA')+dead(sticks.left[0]))),
- Math.max(-1,Math.min(1,k('ArrowLeft','KeyQ')-k('ArrowRight','KeyE')-dead(sticks.right[0])))];
+ Math.max(-1,Math.min(1,k('ArrowRight','KeyE')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
 }
 function nativeTick(cmd){const begin=performance.now();axes(sim,[...state,...cmd]);const p=outline(sim,0xe300,4);state=[p[0],p[1],p[2]];blocked=p[3];tickMs=performance.now()-begin;dirty=true;}
 function nativeFrame(){const begin=performance.now();axes(view,state);const bitmap=ctx.createImageData(W,H);
