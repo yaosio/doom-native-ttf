@@ -8,8 +8,8 @@ const start=schema.initial;
 for(const [name,w,h] of [['doom-view-fast.ttf',96,72],['doom-view.ttf',128,96]]){
  const view=ft.newFace(fs.readFileSync('dist/'+name));view.setPixelSize(16);let state=[...start],time=0,seen=new Set();
  for(let k=0;k<12;k++){
-  axes(sim,[...state.slice(0,3),k<6?1:0,0,k>=6?1:0,0,...state.slice(4)]);state=outline(sim,0xe300,schema.outline_points).slice(0,schema.state_fields.length);
-  const t=performance.now();axes(view,[...state.slice(0,3),...state.slice(7,7+schema.doors),...state.slice(7+schema.doors+8)]);let all=[];
+  axes(sim,[...state.slice(0,3),k<6?1:0,0,k>=6?1:0,0,0,...state.slice(4)]);state=outline(sim,0xe300,schema.outline_points).slice(0,schema.state_fields.length);
+  const t=performance.now();axes(view,[...state.slice(0,3),...state.slice(7,7+schema.doors),...state.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),state[schema.state_fields.indexOf("flash")],...state.slice(schema.state_fields.indexOf("enemy0"))]);let all=[];
   for(let s=0;s<w/8;s++){const v=outline(view,0xe310+s,8*h);if(v.some(x=>x<0||x>255))throw Error('invalid palette');all.push(...v);}
   time+=performance.now()-t;seen.add(all.join(','));
  }

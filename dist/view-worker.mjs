@@ -5,7 +5,7 @@ const fonts=new Map();
 self.onmessage=async e=>{
  const {id,font,bytes,axis,height,tile,first,last,wasmBytes}=e.data;
  try{
-  if(!ready)ready=initFreeType({wasmBinary:wasmBytes}).then(ft=>({ft,m:ft.module,ptr:ft.module._malloc(128)}));
+  if(!ready)ready=initFreeType({wasmBinary:wasmBytes}).then(ft=>({ft,m:ft.module,ptr:ft.module._malloc(512)}));
   const {ft,m,ptr}=await ready;
   if(bytes){const face=ft.newFace(new Uint8Array(bytes));face.setPixelSize(16);fonts.set(font,face);}
   if(!axis){self.postMessage({id,ready:true});return;}

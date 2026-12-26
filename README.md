@@ -225,3 +225,19 @@ For the previous no-sprite renderer, the matched stock WASM parallel benchmark
 was 157 ms using one worker, 92 ms using two, and 76 ms with four. All 147,456
 pixels matched. The live browser displayed 77 ms at 128×96 with four workers.
 The sprite build adds real work, so its frame time differs.
+
+## Milestone 7: first native combat prototype
+
+Both Fire buttons and Space now send a native fire input. The state font
+performs pistol cadence, ammunition consumption, hit selection, wall/door
+line-of-sight, damage, armor absorption, enemy health and periodic enemy
+retaliation. The view font receives opaque health and flash axes, changes
+the pistol sprite during firing and replaces dead monsters with corpse
+sprites. The current prototype has 29 medium-skill enemies at their actual
+map positions. They can attack and die but do not yet move. Weapon switching,
+full Doom AI, lifts, other moving-floor specials and complete level traversal
+remain unfinished. This is not yet a verified complete run of E1M1.
+
+```sh
+python tests/verify_combat.py
+```

@@ -5,9 +5,9 @@ const status=document.querySelector('#status'),canvas=document.querySelector('#v
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=11'),getBytes('doom-view.ttf?v=11'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=11').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=12'),getBytes('doom-view.ttf?v=12'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=12').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
-const ptr=m._malloc((schema.state_fields.length+3)*4);
+const ptr=m._malloc((schema.state_fields.length+4)*4);
 function axes(font,values){
  for(let i=0;i<values.length;i++)m.setValue(ptr+4*i,Math.round(values[i]*65536),'i32');
  if(m.ccall('FT_Set_Var_Design_Coordinates','number',['number','number','number'],[font.ptr,values.length,ptr]))throw Error('Native axis rejection');
@@ -20,10 +20,11 @@ function outline(font,ch,n){
 }
 const fresh=()=>schema.initial.slice();
 let state=fresh(),keys=new Set(),sticks={left:[0,0],right:[0,0]},last='',dirty=true,blocked=0,frameMs=0,tickMs=0;
-for(const ev of ['keydown','keyup'])window.addEventListener(ev,e=>{const k=e.code;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE'].includes(k)){e.preventDefault();if(ev==='keydown'){keys.add(k);if(k==='KeyE'&&!e.repeat)usePending=true;}else keys.delete(k);}});
-let usePending=false,usePointers=new Set();
+for(const ev of ['keydown','keyup'])window.addEventListener(ev,e=>{const k=e.code;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE','Space'].includes(k)){e.preventDefault();if(ev==='keydown'){keys.add(k);if(k==='KeyE'&&!e.repeat)usePending=true;if(k==='Space'&&!e.repeat)firePending=true;}else keys.delete(k);}});
+let usePending=false,usePointers=new Set(),firePending=false,firePointers=new Set();
+for(const el of document.querySelectorAll('[data-action=fire]')){el.disabled=false;el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);firePointers.add(e.pointerId);firePending=true;e.preventDefault()});for(const ev of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(ev,e=>firePointers.delete(e.pointerId));}
 for(const el of document.querySelectorAll('[data-action=use]')){el.disabled=false;el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);usePointers.add(e.pointerId);usePending=true;e.preventDefault()});for(const ev of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(ev,e=>usePointers.delete(e.pointerId));}
-window.addEventListener('blur',()=>{keys.clear();usePointers.clear();usePending=false;sticks.left=[0,0];sticks.right=[0,0];});
+window.addEventListener('blur',()=>{keys.clear();usePointers.clear();firePointers.clear();usePending=false;firePending=false;sticks.left=[0,0];sticks.right=[0,0];});
 function stick(id,name){
  const el=document.querySelector(id),thumb=el.querySelector('.thumb');let active=null;
  function move(e){const r=el.getBoundingClientRect(),dx=(e.clientX-r.left-r.width/2)/(r.width*.40),dy=(e.clientY-r.top-r.height/2)/(r.height*.40),l=Math.max(1,Math.hypot(dx,dy));const x=dx/l,y=dy/l;
@@ -41,11 +42,11 @@ function input(){
  Math.max(-1,Math.min(1,k('KeyD')-k('KeyA')+dead(sticks.left[0]))),
  Math.max(-1,Math.min(1,k('ArrowRight')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
 }
-function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;axes(sim,[...state.slice(0,3),...cmd,use,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]);state=p;blocked=p[3];tickMs=performance.now()-begin;}
+function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));state=p;blocked=p[3];tickMs=performance.now()-begin;}
 // Run independent native-font glyphs concurrently, never game logic.
 let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=11',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=12',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -75,7 +76,7 @@ async function parallelRender(axis,w,h){
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
- const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8)],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[schema.state_fields.indexOf('flash')],...snapshot.slice(schema.state_fields.indexOf('enemy0'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
  (async()=>{
   try{
    const chunks=workers?await parallelRender(axis,w,h):serialRender(face,axis,w,h);
@@ -87,7 +88,7 @@ function nativeFrame(){
    }
    ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;
    const i=7+schema.doors;document.querySelector('#hud').textContent='HEALTH '+snapshot[i]+'%  •  ARMOR '+snapshot[i+1]+'%  •  AMMO '+snapshot[i+2]+'  •  KEYS '+snapshot[4];
-   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single'+workerNote);
+   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+(snapshot[7+schema.doors]<=0?' • GAME OVER':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single'+workerNote);
   }catch(err){
    if(workers){parallel=false;pool.forEach(s=>s.worker.terminate());pool=[];document.querySelector('#parallel').textContent='Render: single';dirty=true;}
    else status.textContent='Native renderer rejected a glyph: '+err;
@@ -108,7 +109,7 @@ document.querySelector('#landscape').addEventListener('click',async()=>{
 let fastView=null,highView=view,qualityBusy=false;
 document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
- try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=11');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
+ try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=12');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
  else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;generation++;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();
