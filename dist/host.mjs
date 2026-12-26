@@ -51,6 +51,13 @@ function nativeFrame(){const begin=performance.now();axes(view,state);const bitm
  status.textContent='Native FreeType '+ft.version().join('.')+' • state '+state.join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(blocked?' • wall blocked':'');
 }
 document.querySelector('#reset').addEventListener('click',()=>{state=[-416,256,0];dirty=true;});
+document.querySelector('#landscape').addEventListener('click',async()=>{
+ try{
+  if(!document.fullscreenElement && document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen({navigationUI:'hide'});
+ }catch{}
+ try{if(screen.orientation?.lock)await screen.orientation.lock('landscape');}
+ catch{document.querySelector('#rotate-hint').textContent='Rotate sideways manually; your browser does not permit forced landscape.';}
+});
 let lastTick=performance.now();
 function loop(now){
  try {
