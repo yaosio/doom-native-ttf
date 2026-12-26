@@ -5,7 +5,7 @@ const status=document.querySelector('#status'),canvas=document.querySelector('#v
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=12'),getBytes('doom-view.ttf?v=12'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=12').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=13'),getBytes('doom-view.ttf?v=13'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=13').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
 function axes(font,values){
@@ -46,7 +46,7 @@ function nativeTick(cmd){const begin=performance.now();const use=Number(usePendi
 // Run independent native-font glyphs concurrently, never game logic.
 let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=12',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=13',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -109,7 +109,7 @@ document.querySelector('#landscape').addEventListener('click',async()=>{
 let fastView=null,highView=view,qualityBusy=false;
 document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
- try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=12');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
+ try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=13');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
  else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;generation++;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();

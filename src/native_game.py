@@ -14,6 +14,7 @@ from fontTools.ttLib.tables.ttProgram import Program
 from wad import load
 from doors import topology
 from things import pickups,enemies
+from floors import topology as floor_topology
 import json
 def op(s):return [s+'[ ]']
 def push(*v):return ['NPUSHW[ ]' if len(v)>8 else 'PUSHW[ ]',*map(str,v)]
@@ -38,34 +39,44 @@ DOORBASE=600;WAIT=70
 HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK=range(650,658)
 PICKBASE=660;PICKNEW=659
 FIRE,COOL,FLASH,TICK=41,42,43,44
-ENEMYBASE=700
+ENEMYBASE=700;FLOORBASE=760;FLOOR_R=775;FLOOR_L=776;SIDE_OLD=777;SIDE_NEW=778
 TARGETX,TARGETY,TARGETREG,TARGETDIST,VX,VY,VEYE,VHIT,VDEN,VNUM,VUN,VAX,VAY,VLX,VLY=range(45,60)
 def mx(a,b):return a+b+op('MAX')
 def mn(a,b):return a+b+op('MIN')
 def wrap(a):return a+push(256)+op('ADD')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')
 def compile(m,out):
  doors,door_index,actions,walk=topology(m)
+ floors,floor_index,floor_use,floor_walk=floor_topology(m);floor_regs=list(range(FLOORBASE,FLOORBASE+len(floors)))
+ actions+= [(line,sec,len(doors)+j,0) for line,sec,j in floor_use]
+ walk+= [(line,len(doors)+j) for line,j in floor_walk]
  items=pickups(m);blocks=(len(items)+11)//12;pickup_regs=list(range(PICKBASE,PICKBASE+blocks))
  stats=[HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK]
  monsters=enemies(m);monster_regs=list(range(ENEMYBASE,ENEMYBASE+len(monsters)));combat=[COOL,FLASH,TICK]
  xs,ys=zip(*m.vertices)
  minx=(min(xs)-64)//64*64;miny=(min(ys)-64)//64*64
  nx=(max(xs)-minx)//64+3;ny=(max(ys)-miny)//64+3
+ def floorheight(j):
+  val=imm(m.sectors[j].floor)
+  if j in floor_index:
+   k=floor_index[j];val=sub(val,mn(rd(FLOORBASE+k)+op('ABS'),push(floors[k].delta)))
+  return val
+ def ceilheight(j):
+  val=imm(m.sectors[j].ceiling)
+  if j in door_index:
+   k=door_index[j];val=add(val,mn(rd(DOORBASE+k)+op('ABS'),push(doors[k].delta)))
+  return val
  walls=[]
- for i in m.static_blockers():
-  l=m.lines[i];a=m.vertices[l.a];b=m.vertices[l.b]
+ for i,l in enumerate(m.lines):
+  a=m.vertices[l.a];b=m.vertices[l.b]
   if a==b:continue
   dx,dy=b[0]-a[0],b[1]-a[1];n2=dx*dx+dy*dy;threshold=math.isqrt(R*R*n2)
-  r,s=m.line_sectors(l);dyn=[]
-  if r is not None and s is not None and not(l.flags&1) and abs(m.sectors[r].floor-m.sectors[s].floor)<=24:
-   needed=max(m.sectors[r].floor,m.sectors[s].floor)+56
-   for sec in (r,s):
-    if sec in door_index:
-     q=door_index[sec];need=needed-m.sectors[sec].ceiling
-     if need>0 and need<=doors[q].delta:dyn.append((q,need))
-     elif need>doors[q].delta:dyn=[];break
-    elif m.sectors[sec].ceiling<needed:dyn=[];break
-  walls.append((a[0],a[1],dx,dy,n2,threshold,tuple(dyn)))
+  r,s=m.line_sectors(l)
+  hard=r is None or s is None or bool(l.flags&1)
+  if not hard:
+   x,y=m.sectors[r],m.sectors[s]
+   moving=r in door_index or s in door_index or r in floor_index or s in floor_index
+   if not moving and abs(x.floor-y.floor)<=24 and min(x.ceiling,y.ceiling)-max(x.floor,y.floor)>=56:continue
+  walls.append((a[0],a[1],dx,dy,n2,threshold,-1 if r is None else r,-1 if s is None else s,hard))
  cells=[[] for _ in range(nx*ny)]
  for w in walls:
   x,y,dx,dy,*_=w
@@ -108,15 +119,18 @@ def compile(m,out):
  for i,cell in enumerate(defs):
   a=[]
   for w in cell:
-   if w[-1]:
-    # Dynamic doors may cease to block once the actual opening fits a player.
-    for j,need in w[-1]:
-     a+=rd(DOORBASE+j)+op('ABS')+imm(need)+op('GTEQ')
-    for _ in range(len(w[-1])-1):a+=op('AND')
-    a+=op('NOT')+op('IF')
-   for v in w[:-1]:a+=imm(v)
+   ax,ay,dx,dy,n2,threshold,r,s,hard=w
+   if not hard:
+    a+=put(FLOOR_R,floorheight(r))+put(FLOOR_L,floorheight(s))
+    a+=put(SIDE_OLD,sub(prod(imm(dx),sub(rd(Y),imm(ay))),prod(imm(dy),sub(rd(X),imm(ax)))))
+    a+=put(SIDE_NEW,sub(prod(imm(dx),sub(rd(NY),imm(ay))),prod(imm(dy),sub(rd(NX),imm(ax)))))
+    # Clearance must fit; steps up >24 block only movement toward the higher floor.
+    a+=sub(mn(ceilheight(r),ceilheight(s)),mx(rd(FLOOR_R),rd(FLOOR_L)))+push(56)+op('LT')
+    a+=sub(rd(FLOOR_R),rd(FLOOR_L))+push(24)+op('GT')+rd(SIDE_OLD)+push(0)+op('GTEQ')+op('AND')+rd(SIDE_NEW)+rd(SIDE_OLD)+op('LT')+op('AND')+op('OR')
+    a+=sub(rd(FLOOR_L),rd(FLOOR_R))+push(24)+op('GT')+rd(SIDE_OLD)+push(0)+op('LTEQ')+op('AND')+rd(SIDE_NEW)+rd(SIDE_OLD)+op('GT')+op('AND')+op('OR')+op('IF')
+   for v in w[:6]:a+=imm(v)
    a+=push(WALL)+op('CALL')
-   if w[-1]:a+=op('EIF')
+   if not hard:a+=op('EIF')
   f+=define(base+i,a)
  # Native BSP and use-ray query on actual sector boundary descriptors.
  nodebase=base+len(defs);leafbase=nodebase+len(m.nodes)
@@ -142,7 +156,7 @@ def compile(m,out):
  a+=put(UDEN,cross(rd(UC),rd(US),rd(DX),rd(DY)))
  a+=put(UNUM,cross(sub(rd(OX),rd(X)),sub(rd(OY),rd(Y)),rd(DX),rd(DY)))
  a+=put(UUN,cross(sub(rd(OX),rd(X)),sub(rd(OY),rd(Y)),rd(UC),rd(US)))
- a+=rd(UDEN)+push(0)+op('NEQ')+op('IF')
+ a+=rd(UDEN)+push(0)+op('LT')+op('IF')
  a+=rd(UDEN)+push(0)+op('LT')+op('IF')
  for i in (UDEN,UNUM,UUN):a+=put(i,rd(i)+op('NEG'))
  a+=op('EIF')+rd(UNUM)+push(0)+op('GTEQ')+rd(UUN)+push(0)+op('GTEQ')+op('AND')+rd(UUN)+rd(UDEN)+op('LTEQ')+op('AND')+op('IF')
@@ -154,6 +168,10 @@ def compile(m,out):
   l=m.lines[lineidx];p,q=m.vertices[l.a],m.vertices[l.b];v=(*p,q[0]-p[0],q[1]-p[1],actionbase+j)
   per_sec[sec].append(v)
   if door<0:code=put(WON,push(1))
+  elif door>=len(doors):
+   code=[]
+   for ln,_,floor_j in floor_use:
+    if ln==lineidx:code+=put(FLOORBASE+floor_j,mn(mx(rd(FLOORBASE+floor_j)+op("ABS"),push(floors[floor_j].speed)),push(floors[floor_j].delta)))
   else:
    d=doors[door];reg=DOORBASE+door
    # Initial locked doors remain closed until a key pickup is implemented.
@@ -219,11 +237,11 @@ def compile(m,out):
  a+=rd(UDEN)+push(0)+op('LT')+op('IF')
  for i in (UDEN,UNUM,UUN):a+=put(i,rd(i)+op('NEG'))
  a+=op('EIF')+rd(UNUM)+push(0)+op('GTEQ')+rd(UNUM)+rd(UDEN)+op('LTEQ')+op('AND')+rd(UUN)+push(0)+op('GTEQ')+op('AND')+rd(UUN)+rd(UDEN)+op('LTEQ')+op('AND')+op('IF')
- a+=rd(UDESC)+op('DUP')+op('RS')+push(2)+op('MAX')+op('WS')+op('EIF')+op('EIF')
+ a+=rd(UDESC)+op('DUP')+op('RS')+op('ABS')+push(2)+op('MAX')+op('WS')+op('EIF')+op('EIF')
  f+=define(WALK_TEST,a)
  # Native hitscan visibility: only boundaries where the eye-level ray
  # intersects an opaque solid wall or the closed vertical portal can block.
- for j,sec in enumerate(m.sectors):f+=define(EYE_BASE+j,put(VEYE,imm(sec.floor+41)))
+ for j,sec in enumerate(m.sectors):f+=define(EYE_BASE+j,put(VEYE,add(floorheight(j),push(41))))
  a=[]
  for reg in (VLY,VLX,VAY,VAX):a+=wr(reg)
  a+=put(VDEN,cross(rd(VX),rd(VY),rd(VLX),rd(VLY)))
@@ -244,13 +262,13 @@ def compile(m,out):
   # Reject non-overlapping bounding boxes before evaluating wall geometry.
   a+=rd(VHIT)+op('NOT')+mx(rd(X),rd(TARGETX))+imm(min(u[0],v[0]))+op('GTEQ')+op('AND')+mn(rd(X),rd(TARGETX))+imm(max(u[0],v[0]))+op('LTEQ')+op('AND')+mx(rd(Y),rd(TARGETY))+imm(min(u[1],v[1]))+op('GTEQ')+op('AND')+mn(rd(Y),rd(TARGETY))+imm(max(u[1],v[1]))+op('LTEQ')+op('AND')
   if r is not None and s is not None:
-   sf=max(m.sectors[r].floor,m.sectors[s].floor)
+   sf=mx(floorheight(r),floorheight(s))
    def ceiling(j):
     val=imm(m.sectors[j].ceiling)
     if j in door_index:
      k=door_index[j];val=add(val,mn(rd(DOORBASE+k)+op('ABS'),push(doors[k].delta)))
     return val
-   a+=rd(VEYE)+imm(sf)+op('LTEQ')+rd(VEYE)+mn(ceiling(r),ceiling(s))+op('GTEQ')+op('OR')+op('AND')
+   a+=rd(VEYE)+sf+op('LTEQ')+rd(VEYE)+mn(ceiling(r),ceiling(s))+op('GTEQ')+op('OR')+op('AND')
   a+=op('IF')
   for val in (*u,v[0]-u[0],v[1]-u[1]):a+=imm(val)
   a+=push(VIS_SEG)+op('CALL')+op('EIF')
@@ -262,7 +280,7 @@ def compile(m,out):
  # Native movement: turn, transform forward and strafe through sine/cosine,
  # slide independently on X and Y, returning the new player state.
  a=['SVTCA[0]']+op('GETVARIATION')
- for reg in reversed(stats+pickup_regs+combat+monster_regs):a+=wr(reg)
+ for reg in reversed(stats+pickup_regs+combat+monster_regs+floor_regs):a+=wr(reg)
  for i in reversed(range(len(doors))):a+=wr(DOORBASE+i)
  for i in (WON,LASTUSE,KEYS,FIRE,USE,T,S,F,A,Y,X):a+=wr(i)
  a+=put(OLX,rd(X))+put(OLY,rd(Y))
@@ -281,6 +299,13 @@ def compile(m,out):
   x0,x1,y0,y1=d.bbox
   a+=rd(X)+imm(x0)+op('GTEQ')+rd(X)+imm(x1)+op('LTEQ')+op('AND')+rd(Y)+imm(y0)+op('GTEQ')+op('AND')+rd(Y)+imm(y1)+op('LTEQ')+op('AND')
   a+=op('IF')+put(reg,rd(reg)+op('ABS'))+op('ELSE')+put(reg,mn(add(rd(reg),push(d.speed)),push(0)))+op('EIF')+op('EIF')+op('EIF')
+ # Moving floors lower, wait, and raise; a player on the lift rides
+ # its changing sector floor, which is also sent to the render font.
+ for j,d in enumerate(floors):
+  reg=FLOORBASE+j
+  a+=rd(reg)+push(0)+op('GT')+op('IF')+rd(reg)+push(d.delta)+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(d.speed)),push(d.delta)))+op('ELSE')
+  if not d.stay:a+=rd(reg)+push(d.delta+WAIT)+op('LT')+op('IF')+put(reg,add(rd(reg),push(1)))+op('ELSE')+put(reg,push(-d.delta))+op('EIF')
+  a+=op('EIF')+op('ELSE')+rd(reg)+push(0)+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(d.speed)),push(0)))+op('EIF')+op('EIF')
  a+=put(A,wrap(add(rd(A),mul(rd(T),push(5*64)))))
  cos=add(rd(A),push(64))+op('RS');sin=add(rd(A),push(320))+op('RS')
  a+=put(FN,mul(rd(F),push(STEP*64)))+put(THRESH,mul(rd(S),push(STEP*64)))
@@ -298,10 +323,17 @@ def compile(m,out):
  # Use action on rising edge. Find current sector natively and closest usable line.
  a+=rd(USE)+push(0)+op('GT')+rd(LASTUSE)+push(0)+op('EQ')+op('AND')+op('IF')
  a+=push(nodebase+len(m.nodes)-1)+op('CALL')+put(UC,cos)+put(US,sin)+put(UBEST,push(65))+put(USELOCK,push(-1))
- a+=add(rd(CURSEC),push(secactionbase))+op('CALL')+rd(USELOCK)+push(0)+op('GTEQ')+op('IF')+rd(USELOCK)+op('CALL')+op('EIF')+op('EIF')
+ # Examine actual use lines along the ray, including across open neighboring sectors.
+ for lines in per_sec:
+  for v in lines:
+   for q in v:a+=imm(q)
+   a+=push(USE_TEST)+op('CALL')
+ a+=rd(USELOCK)+push(0)+op('GTEQ')+op('IF')
+ a+=put(TARGETX,add(rd(X),mul(rd(UC),mx(sub(rd(UBEST),push(1)),push(0)))))+put(TARGETY,add(rd(Y),mul(rd(US),mx(sub(rd(UBEST),push(1)),push(0)))))
+ a+=push(VIS_QUERY)+op('CALL')+rd(VHIT)+op('NOT')+op('IF')+rd(USELOCK)+op('CALL')+op('EIF')+op('EIF')+op('EIF')
  for lineidx,j in walk:
   l=m.lines[lineidx];p,q=m.vertices[l.a],m.vertices[l.b]
-  for val in (*p,q[0]-p[0],q[1]-p[1],DOORBASE+j):a+=imm(val)
+  for val in (*p,q[0]-p[0],q[1]-p[1],DOORBASE+j if j<len(doors) else FLOORBASE+j-len(doors)):a+=imm(val)
   a+=push(WALK_TEST)+op('CALL')
  # Pistol cadence, ammo and damage are native. Enemy positions currently
  # remain fixed; they retaliate periodically when line of sight is clear.
@@ -324,7 +356,7 @@ def compile(m,out):
   a+=rd(DOT)+rd(TARGETDIST)+op('LT')+op('IF')+put(TARGETREG,push(ENEMYBASE+i))+put(TARGETDIST,rd(DOT))+put(TARGETX,imm(t.x))+put(TARGETY,imm(t.y))+op('EIF')+op('EIF')
  a+=rd(TARGETREG)+push(0)+op('GTEQ')+op('IF')+push(VIS_QUERY)+op('CALL')+rd(VHIT)+op('NOT')+op('IF')
  a+=rd(ARMOR)+push(0)+op('GT')+op('IF')+put(ARMOR,mx(sub(rd(ARMOR),push(2)),push(0)))+put(HEALTH,mx(sub(rd(HEALTH),push(4)),push(0)))+op('ELSE')+put(HEALTH,mx(sub(rd(HEALTH),push(6)),push(0)))+op('EIF')+op('EIF')+op('EIF')+op('EIF')
- output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)),*stats,*pickup_regs,*combat,*monster_regs)
+ output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)),*stats,*pickup_regs,*combat,*monster_regs,*floor_regs)
  for point,reg in enumerate(output):a+=push(point)+rd(reg)+op('SCFS')
  size=((len(output)+3)//4)*4
  p=TTGlyphPen(None)
@@ -336,14 +368,14 @@ def compile(m,out):
  fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT State Probe','styleName':'Regular'})
  fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('FIRE','Fire input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'S{i:03d}',f'Stat {i}') for i in range(len(stats))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(blocks)]+[(f'C{i:03d}',f'Combat {i}') for i in range(3)]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monsters))]],instances=[])
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('FIRE','Fire input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'S{i:03d}',f'Stat {i}') for i in range(len(stats))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(blocks)]+[(f'C{i:03d}',f'Combat {i}') for i in range(3)]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monsters))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]],instances=[])
  fb.setupGvar({})
  for tag,asm in [('fpgm',f),('prep',prep)]:
   table=newTable(tag);table.program=program(asm);fb.font[tag]=table
- fb.font['maxp'].maxStackElements=max(128,10+len(doors)+len(stats)+blocks);fb.font['maxp'].maxStorage=ENEMYBASE+len(monsters);fb.font['maxp'].maxFunctionDefs=EYE_BASE+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=20000
+ fb.font['maxp'].maxStackElements=max(128,10+len(doors)+len(stats)+blocks);fb.font['maxp'].maxStorage=779;fb.font['maxp'].maxFunctionDefs=EYE_BASE+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=20000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
  fb.save(out)
- Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]+['health','armor','bullets','shells','rockets','cells','weapons','backpack']+[f'pickup{i}' for i in range(blocks)]+['cooldown','flash','tick']+[f'enemy{i}' for i in range(len(monsters))],'initial':list(m.start()[:2])+[round(m.start()[2]*256/360)%256]+[0,0,0,0]+[0]*len(doors)+[100,0,50,0,0,0,3,0]+[0]*blocks+[0,0,0]+[{3001:60,3002:150,3004:20,9:30}.get(t.type,40) for t in monsters], 'enemy_count':len(monsters), 'pickup_count':len(items), 'pickup_blocks':blocks},separators=(',',':')))
+ Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]+['health','armor','bullets','shells','rockets','cells','weapons','backpack']+[f'pickup{i}' for i in range(blocks)]+['cooldown','flash','tick']+[f'enemy{i}' for i in range(len(monsters))]+[f'floor{i}' for i in range(len(floors))],'initial':list(m.start()[:2])+[round(m.start()[2]*256/360)%256]+[0,0,0,0]+[0]*len(doors)+[100,0,50,0,0,0,3,0]+[0]*blocks+[0,0,0]+[{3001:60,3002:150,3004:20,9:30}.get(t.type,40) for t in monsters]+[0]*len(floors), 'floor_count':len(floors), 'enemy_count':len(monsters), 'pickup_count':len(items), 'pickup_blocks':blocks},separators=(',',':')))
  print(f'{out}: {Path(out).stat().st_size} bytes; {len(walls)} blocking segments, {len(cells)} cells, {len(defs)} unique cell lists')
 if __name__=='__main__':
  compile(load(sys.argv[1]),sys.argv[2])

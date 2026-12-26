@@ -241,3 +241,39 @@ remain unfinished. This is not yet a verified complete run of E1M1.
 ```sh
 python tests/verify_combat.py
 ```
+
+## Milestone 8: real grates, sector boundary recovery, moving floors
+
+The apparent invisible walls near the beginning were partly real impassable
+metal grates whose two-sided middle textures were missing. The compiler now
+preserves the alpha of eight actual masked textures, and the font composites
+them at wall depth in the same native transparent-span pass as sprites.
+The collision remains intentional; the metal is now visible.
+
+Boundary-origin recovery was also corrected. A camera exactly on a portal
+line could cause all 128 rays to fail and repeatedly retry, producing a
+long floor/ceiling texture and lower frame rate. A native failed-ray retry
+now samples a tiny direction-aware offset across the boundary, reselects
+its starting sector and traces from the nudged point. Fourfold finer depth
+ordering also separates close portal intersections. In an identical stress
+test of **152,576 rays across opening-room grid points and map-wide sample
+positions**, the old build had 4,383 missing ray results; the new build
+had **zero** missing rays and zero incomplete vertical windows.
+
+All five actual moving-floor sectors are now supported (repeatable
+lifts and one-shot floor-lowering switches). Use rays can activate a switch
+across an adjacent open sector but not through an intervening solid wall.
+Native collision treats large steps directionally: a climb too high is
+blocked, but a drop from the higher floor works. The player camera and
+sprite anchors follow actual moving-floor heights. In the native test, the
+central lift lowers from a switch on its approach, the player rides it, and
+the floor rises back. Two real downward ledges were tested; the grate
+remains solid. Optimistic sector connectivity now reaches both the blue
+key and the exit; a complete gameplay replay is still being developed.
+
+```sh
+python src/build_masked_atlas.py
+python tests/verify_boundary_rays.py
+python tests/verify_lifts.py
+python tests/verify_route_structure.py
+```

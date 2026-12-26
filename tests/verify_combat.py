@@ -48,17 +48,17 @@ for obj in things(m):
   _,i,target=min(candidates)
   if not blocked(x,y,target.x,target.y):continue
   st=s['initial'][:];st[:3]=[x,y,a];p=tick(st,1)
-  if p[b]==49 and p[-len(monsters):]==st[-len(monsters):]:
+  if p[b]==49 and p[fields.index("enemy0"):fields.index("enemy0")+len(monsters)]==st[fields.index("enemy0"):fields.index("enemy0")+len(monsters)]:
    print('Independent solid-wall shot obstruction verified',x,y,a,'target',i);found=True;break
  if found:break
 assert found
 # A flash and a dead enemy change actual native-rendered pixels.
 v=freetype.Face(str(ROOT/'dist/doom-view.ttf'));v.set_pixel_sizes(16,16)
 def view(flash,hp):
- v.set_var_design_coords((e.x-80,e.y,0,*([0]*(s['doors']+s['pickup_blocks'])),flash,*hp));out=[]
+ v.set_var_design_coords((e.x-80,e.y,0,*([0]*(s['doors']+s['pickup_blocks'])),flash,*hp,*([0]*s.get("floor_count",0))));out=[]
  for i in range(16):
   v.load_char(chr(0xe310+i),flags);out.extend(y for _,y in v.glyph.outline.points)
  assert 0<=min(out)<=max(out)<256;return out
-hp=s['initial'][-len(monsters):];p=view(0,hp);q=view(2,hp);hp=hp[:];hp[0]=0;r=view(0,hp)
+hp=s['initial'][fields.index("enemy0"):fields.index("enemy0")+len(monsters)];p=view(0,hp);q=view(2,hp);hp=hp[:];hp[0]=0;r=view(0,hp)
 assert p!=q and p!=r
 print('Native flash and enemy corpse changed',sum(a!=b for a,b in zip(p,q)),sum(a!=b for a,b in zip(p,r)),'pixels')

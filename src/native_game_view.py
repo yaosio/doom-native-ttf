@@ -15,6 +15,7 @@ from native_state import op,push,imm,rd,wr,put,add,sub,mul,prod,program,define
 from wad import load
 from doors import topology
 from things import things,pickups,enemies
+from floors import topology as floor_topology
 from struct import iter_unpack
 W,H,TILE=128,96,8
 FAR=16384;WORLD_FAR=4096;MAX_PORTALS=32
@@ -30,13 +31,14 @@ TS,CURX,CURY,RX,RY,MOD,ATX,ATY,TV=range(900,909)
 SAVED_FIRST,TESTONLY,OVERFLOW,TF,TC,LASTLINE=909,910,911,912,913,914
 PIXBUF=1000
 DHEIGHT=917;MISS=918;JITTER=919;TBASE=920;SBASE=921;POINT=922;DOORBASE=1200
-PICKBASE=1220;ENEMYBASE=1240;FLASHREG=1290;SPR_LIST=1300;SPR_DEPTH=1900
+PICKBASE=1220;ENEMYBASE=1240;FLOORBASE=1275;FLASHREG=1290;SPR_LIST=1300;SPR_DEPTH=1900
 (SPRX,SPRY,SPRZ,SPRW,SPRH,SPRA,SPRCOUNT,SPRIDX,SPRPTR,SPRFOR,SPRSIDE,SPRT,SPRU,SPRLO,SPRHI,SPRBT,SPRTP,SPRTX,SPRTY,SPRSHADE,SPRROW,SPRPIX,SPRPX)=range(930,953)
+MASKBASE,MASKW,MASKH,MASKPEG,SAVEX,SAVEY,SAVESEC,ORDER,LASTORDER,BESTORDER=range(954,964)
 WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
 FILL_BASE=8
 FLATTEX=15
-SPR_CHECK,SPR_DRAW,SPR_ROW,HUD_ROW=16,17,18,19
-BND_BASE=20
+SPR_CHECK,SPR_DRAW,SPR_ROW,HUD_ROW,MASK_CHECK=16,17,18,19,20
+BND_BASE=21
 def div(a,b):return a+b+op('DIV')
 def mn(a,b):return a+b+op('MIN')
 def mx(a,b):return a+b+op('MAX')
@@ -49,6 +51,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  atlas=list((assets/'atlas.bin').read_bytes())
  sprite_meta=json.loads((assets/'sprite-atlas.json').read_text())
  sprite_offset=len(atlas);atlas.extend(x[0] for x in iter_unpack('<H',(assets/'sprite-atlas.bin').read_bytes()))
+ masked_offset=len(atlas);masked_meta=json.loads((assets/'masked-atlas.json').read_text());atlas.extend(x[0] for x in iter_unpack('<H',(assets/'masked-atlas.bin').read_bytes()))
  item_list=pickups(m);pickindex={t.source:i for i,t in enumerate(item_list)};pickblocks=(len(item_list)+11)//12
  monster_list=enemies(m);enemyindex={t.source:i for i,t in enumerate(monster_list)}
  sprite_types={int(k):v for k,v in sprite_meta['types'].items()};sprite_tiles=sprite_meta['sprites']
@@ -57,7 +60,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   if obj.type not in sprite_types:continue
   sprite_sectors[obj.sector].append(obj)
 
- doors,door_index,_,_=topology(m);meta=art['textures'];shadebase=art['shade_base'];fallback=next(iter(meta.values()))
+ doors,door_index,_,_=topology(m);floors,floor_index,_,_=floor_topology(m);meta=art['textures'];shadebase=art['shade_base'];fallback=next(iter(meta.values()))
  def tex(n):return meta.get(n,meta.get('STONE',fallback))
  exits=[[] for _ in m.sectors];bound=[]
  for i,l in enumerate(m.lines):
@@ -75,7 +78,9 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    upp=upper if upper!='-' else mids;low=lower if lower!='-' else mids
    n=-1 if other is None else other
    nf,nc=(0,0) if n<0 else (m.sectors[n].floor,m.sectors[n].ceiling)
-   desc=(i,n,nf,nc,ox,oy,*tex(mids),*tex(upp),*tex(low))
+   mask=masked_meta.get(mid) if n>=0 else None
+   maskdesc=(masked_offset+mask[0],mask[1],mask[2],1 if l.flags&16 else 0) if mask else (-1,0,0,0)
+   desc=(i,n,nf,nc,ox,oy,*tex(mids),*tex(upp),*tex(low),*maskdesc)
    j=len(bound);bound.append(desc);exits[current].append((*a,dx,dy,round(math.hypot(dx,dy)),BND_BASE+j))
  EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes);SPRSEC_BASE=LEAF_BASE+len(m.subsectors)
  focal=round(width*.65)
@@ -89,17 +94,19 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(NUM,cross(sub(rd(AX),rd(X)),sub(rd(AY),rd(Y)),rd(LX),rd(LY))+op('NEG'))
  a+=put(UN,cross(sub(rd(AX),rd(X)),sub(rd(AY),rd(Y)),rd(DX),rd(DY))+op('NEG'))
  a+=rd(NUM)+push(0)+op('GT')+rd(UN)+push(0)+op('GTEQ')+op('AND')+rd(UN)+rd(DEN)+op('LT')+op('AND')+op('IF')
- a+=put(TEMP,div(prod(rd(NUM),push(32)),rd(DEN)))
- a+=rd(TEMP)+rd(LAST)+op('GT')+rd(TEMP)+push(2)+op('GTEQ')+op('AND')+rd(TEMP)+rd(BEST)+op('LT')+op('AND')+op('IF')
- a+=put(BEST,rd(TEMP))+put(HIT,rd(DESC))+put(U,mul(div(rd(UN),rd(DEN)),rd(LEN)))
+ a+=put(ORDER,div(prod(rd(NUM),push(128)),rd(DEN)))
+ a+=rd(ORDER)+rd(LASTORDER)+op('GT')+rd(ORDER)+rd(BESTORDER)+op('LT')+op('AND')+op('IF')
+ a+=put(BESTORDER,rd(ORDER))+put(BEST,mx(div(rd(ORDER),push(256)),push(1)))+put(HIT,rd(DESC))+put(U,mul(div(rd(UN),rd(DEN)),rd(LEN)))
  a+=op('EIF')+op('EIF')+op('EIF')
  f=define(WALL,a)
  # Descriptor IDs are loaded only for the winning intersection, not every line.
  for j,d in enumerate(bound):
   code=[]
-  for reg,v in zip((HITLINE,NEXT,NF,NC,OX,OY,MB,MW,MH,UB,UW,UH,LB,LW,LH),d):code+=put(reg,imm(v))
+  for reg,v in zip((HITLINE,NEXT,NF,NC,OX,OY,MB,MW,MH,UB,UW,UH,LB,LW,LH,MASKBASE,MASKW,MASKH,MASKPEG),d):code+=put(reg,imm(v))
   code+=put(DHEIGHT,push(0))
   n=d[1]
+  if n in floor_index:
+   i=floor_index[n];code+=put(NF,sub(rd(NF),mn(rd(FLOORBASE+i)+op('ABS'),push(floors[i].delta))))
   if n in door_index:
    i=door_index[n];code+=put(DHEIGHT,mn(rd(DOORBASE+i)+op('ABS'),push(doors[i].delta)))+put(NC,add(rd(NC),rd(DHEIGHT)))
   f+=define(BND_BASE+j,code)
@@ -111,6 +118,8 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   f+=define(EXIT_BASE+j,code)
  for j,sec in enumerate(m.sectors):
   code=put(SF,imm(sec.floor))+put(SC,imm(sec.ceiling))
+  if j in floor_index:
+   i=floor_index[j];code+=put(SF,sub(rd(SF),mn(rd(FLOORBASE+i)+op('ABS'),push(floors[i].delta))))
   if j in door_index:
    i=door_index[j];code+=put(SC,add(rd(SC),mn(rd(DOORBASE+i)+op('ABS'),push(doors[i].delta))))
   code+=put(FFLAT,imm(tex('FLAT:'+sec.floor_tex)[0]))+put(CFLAT,imm(tex('FLAT:'+sec.ceiling_tex)[0]))
@@ -126,7 +135,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   seg=m.segs[first];l=m.lines[seg[3]];side=l.left if seg[4] else l.right
   if side==65535:side=l.right if l.right!=65535 else l.left
   f+=define(LEAF_BASE+j,put(SEC0,push(m.sides[side][-1])))
- f+=define(QUERY,put(BEST,push(FAR))+put(HIT,push(-1))+add(rd(SEC),push(EXIT_BASE))+op('CALL')+rd(HIT)+push(0)+op('GTEQ')+op('IF')+rd(HIT)+op('CALL')+op('EIF'))
+ f+=define(QUERY,put(BEST,push(FAR))+put(BESTORDER,imm(FAR*4))+put(HIT,push(-1))+add(rd(SEC),push(EXIT_BASE))+op('CALL')+rd(HIT)+push(0)+op('GTEQ')+op('IF')+rd(HIT)+op('CALL')+op('EIF'))
  # Native atlas sampler: 32x32 tile, repeat period in world units, CVT texels.
  # Inputs texture offset, world X,Y, wrap width,height. Result is shaded index.
  a=wr(RY)+wr(RX)+wr(CURY)+wr(CURX)+wr(TS)
@@ -204,6 +213,20 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  for k,v in enumerate((rd(SPRT),add(rd(SPRA),rd(SPRTX)),rd(SPRBT),rd(SPRTP),rd(SPRLO),rd(SPRHI),add(imm(shadebase),mul(rd(SPRSHADE),push(16384))))):a+=add(rd(SPRPTR),push(k))+v+op('WS')
  a+=put(SPRCOUNT,add(rd(SPRCOUNT),push(1)))+op('EIF')+op('EIF')+op('EIF')
  f+=define(SPR_CHECK,a)
+ # Two-sided masked middle textures (railings, bars, vines). Keep the
+ # actual transparent texels and composite them like sprites at wall depth.
+ a=rd(MASKBASE)+push(0)+op('GTEQ')+rd(SPRCOUNT)+push(75)+op('LT')+op('AND')+rd(CL)+rd(CH)+op('LT')+op('AND')+op('IF')
+ a+=put(SPRT,rd(BEST))
+ a+=rd(MASKPEG)+op('IF')+put(SPRZ,add(add(mx(rd(SF),rd(NF)),rd(MASKH)),rd(OY)))+op('ELSE')+put(SPRZ,add(mn(rd(SC),rd(NC)),rd(OY)))+op('EIF')
+ a+=put(SPRTP,sprproject(rd(SPRZ)))+put(SPRBT,sprproject(sub(rd(SPRZ),rd(MASKH))))
+ a+=put(SPRLO,mx(rd(CL),mx(rd(SPRBT),push(0))))+put(SPRHI,mn(rd(CH),mn(rd(SPRTP),push(height))))
+ a+=rd(SPRLO)+rd(SPRHI)+op('LT')+op('IF')
+ a+=put(CURX,add(rd(U),rd(OX)))+put(RX,rd(MASKW))+put(SPRTX,tiled(CURX,RX))
+ a+=put(SPRSHADE,clamp(sub(rd(LIGHT),mul(div(rd(SPRT),push(1536))+op('FLOOR'),push(1))),1,7))
+ a+=put(SPRPTR,add(push(SPR_LIST),prod(rd(SPRCOUNT),push(7))))
+ for k,v in enumerate((rd(SPRT),add(rd(MASKBASE),rd(SPRTX)),rd(SPRBT),rd(SPRTP),rd(SPRLO),rd(SPRHI),add(imm(shadebase),mul(rd(SPRSHADE),push(16384))))):a+=add(rd(SPRPTR),push(k))+v+op('WS')
+ a+=put(SPRCOUNT,add(rd(SPRCOUNT),push(1)))+op('EIF')+op('EIF')
+ f+=define(MASK_CHECK,a)
  def hasbit(reg,mask):
   q=mul(div(rd(reg),push(mask))+op('FLOOR'),push(1))
   return sub(q,mul(div(q,push(2))+op('FLOOR'),push(2)))
@@ -212,7 +235,9 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   for obj in objects:
    def sprite_call(name):
     texid,w,h=sprite_tiles[name];z=[]
-    for v in (obj.x,obj.y,m.sectors[j].floor,w,h,sprite_offset+texid):z+=imm(v)
+    for v in (obj.x,obj.y):z+=imm(v)
+    z+=rd(SF)
+    for v in (w,h,sprite_offset+texid):z+=imm(v)
     return z+call(SPR_CHECK)
    pi=pickindex.get(obj.source);ei=enemyindex.get(obj.source)
    if pi is not None:code+=hasbit(PICKBASE+pi//12,1<<(pi%12))+push(0)+op('EQ')+op('IF')
@@ -266,13 +291,23 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  # Only draw positive-sized wall strips for a higher floor or lower ceiling.
  a+=rd(NF)+rd(SF)+op('GT')+op('IF')+texture((LB,LW,LH))+fill(2,rd(CL),mn(rd(CH),rd(TF)))+put(CL,mx(rd(CL),rd(TF)))+op('EIF')
  a+=rd(NC)+rd(SC)+op('LT')+op('IF')+texture((UB,UW,UH))+put(OY,add(rd(OY),rd(DHEIGHT)))+fill(2,mx(rd(CL),rd(TC)),rd(CH))+put(CH,mn(rd(CH),rd(TC)))+op('EIF')
- a+=put(LAST,rd(BEST))+put(SEC,rd(NEXT))+add(rd(SEC),push(INFO_BASE))+op('CALL')
+ a+=rd(TESTONLY)+op('NOT')+op('IF')+call(MASK_CHECK)+op('EIF')
+ a+=put(LAST,rd(BEST))+put(LASTORDER,rd(BESTORDER))+put(SEC,rd(NEXT))+add(rd(SEC),push(INFO_BASE))+op('CALL')
  a+=op('EIF')+op('EIF')+op('EIF')+op('EIF')
  f+=define(STEP,a)
  a=put(OFF,add(add(rd(COL),push(OFFSETS))+op('RS'),rd(JITTER)))
  a+=put(DX,sub(rd(C),mul(mul(rd(S),rd(OFF)),push(8))))+put(DY,add(rd(S),mul(mul(rd(C),rd(OFF)),push(8))))
- a+=put(SEC,rd(SEC0))+add(rd(SEC),push(INFO_BASE))+op('CALL')
- a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))+put(MISS,push(0))+put(SPRCOUNT,push(0))
+ a+=put(SEC,rd(SEC0))
+ a+=rd(JITTER)+push(0)+op('NEQ')+op('IF')
+ a+=put(SAVEX,rd(X))+put(SAVEY,rd(Y))+put(SAVESEC,rd(SEC0))
+ # DX/DY are 9-bit fixed-point, 16/64 gives 128 world units; use
+ # two successive fixed multiplies for a two-world-unit displacement.
+ a+=put(X,add(rd(SAVEX),mul(mul(rd(DX),push(16)),push(1))))+put(Y,add(rd(SAVEY),mul(mul(rd(DY),push(16)),push(1))))
+ for pos,dir in ((X,DX),(Y,DY)):
+  a+=rd(dir)+push(0)+op('GT')+op('IF')+put(pos,add(rd(pos),push(1)))+op('ELSE')+rd(dir)+push(0)+op('LT')+op('IF')+put(pos,sub(rd(pos),push(1)))+op('EIF')+op('EIF')
+ a+=call(NODE_BASE+len(m.nodes)-1)+put(SEC,rd(SEC0))+put(SEC0,rd(SAVESEC))+op('EIF')
+ a+=add(rd(SEC),push(INFO_BASE))+op('CALL')
+ a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(LASTORDER,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))+put(MISS,push(0))+put(SPRCOUNT,push(0))
  f+=define(RAYSET,a)
  a=put(JITTER,push(0))+call(RAYSET)
  # Native span fills write their palette indices directly to the output
@@ -280,7 +315,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=(call(STEP))*MAX_PORTALS
  # Degenerate vertex crossings: retry the entire column with tiny subpixel perturbations.
  for jit in (2,-3,5):
-  a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+op('EIF')
+  a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
  a+=rd(CL)+rd(CH)+op('LT')+op('IF')+put(OVERFLOW,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+op('EIF')
  # Composite sprites after native wall/plane spans are complete.
  a+=rd(SPRCOUNT)+push(0)+op('GT')+op('IF')
@@ -292,6 +327,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  # Glyph stores a row-major tile; span fills have already written it.
  a+=put(COL,add(rd(COL),push(1)));f+=define(COLUMN,a)
  setup=['SVTCA[0]']+op('GETVARIATION')
+ for i in reversed(range(len(floors))):setup+=wr(FLOORBASE+i)
  for i in reversed(range(len(monster_list))):setup+=wr(ENEMYBASE+i)
  setup+=wr(FLASHREG)
  for i in reversed(range(pickblocks)):setup+=wr(PICKBASE+i)
@@ -316,7 +352,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   dg=shape(TILE*4);d=setup+put(TESTONLY,push(1))+put(COL,push(strip*TILE))
   for i in range(TILE):
    d+=put(JITTER,push(0))+call(RAYSET)+call(STEP)*MAX_PORTALS
-   for jit in (2,-3,5):d+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+op('EIF')
+   for jit in (2,-3,5):d+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
    for j,reg in enumerate((SAVED_FIRST,LASTLINE,COUNT)):d+=push(i*4+j)+rd(reg)+op('SCFS')
    d+=push(i*4+3)+add(mx(sub(rd(CH),rd(CL)),push(0)),mul(rd(MISS),push(4096)))+op('SCFS')+put(COL,add(rd(COL),push(1)))
   dg.program=program(d);debug[f'debug{strip}']=dg
@@ -324,7 +360,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),**debug,**frames})
  fb.setupHorizontalMetrics({n:(1024,0) for n in fb.font.getGlyphOrder()});fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT Portal View','styleName':'Regular'});fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]+[('FLSH','Pistol flash')]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monster_list))]],instances=[]);fb.setupGvar({})
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]+[('FLSH','Pistol flash')]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monster_list))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]],instances=[]);fb.setupGvar({})
  prep=[]
  for i in range(256):prep+=put(COS+i,push(round(math.cos(i*math.tau/256)*512)))+put(SIN+i,push(round(math.sin(i*math.tau/256)*512)))
  for i in range(width):prep+=put(OFFSETS+i,push(round((2*i+1-width)*392/width)+1))

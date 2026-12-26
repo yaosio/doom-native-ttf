@@ -28,7 +28,7 @@ for name,w,h in [('doom-view-fast.ttf',96,72),('doom-view.ttf',128,96)]:
  f=freetype.Face(str(ROOT/'dist'/name));f.set_pixel_sizes(16,16)
  misses=0;n=0;p=0;t0=time.monotonic()
  for angle in range(256):
-  f.set_var_design_coords((-416,256,angle,*([0]*(len(doors)+schema["pickup_blocks"]+1)),*schema["initial"][-schema["enemy_count"]:]))
+  f.set_var_design_coords((-416,256,angle,*([0]*(len(doors)+schema["pickup_blocks"]+1)),*schema["initial"][schema["state_fields"].index("enemy0"):]))
   for strip in range(w//8):
    f.load_char(chr(0xe330+strip),flags);v=[y for _,y in f.glyph.outline.points];assert len(v)==32
    misses+=sum(z>=64 for z in v[3::4]);n+=8
