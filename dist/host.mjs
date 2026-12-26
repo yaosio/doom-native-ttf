@@ -1,12 +1,12 @@
 // Only input, state transport, clock, and palette bitmap transport.
 // The fonts perform every game-state update and pixel computation.
 import initFreeType from './vendor/freetype/index.mjs';
-import {nativeStrip} from './strip-reader.mjs?v=17';
+import {nativeStrip} from './strip-reader.mjs?v=18';
 const status=document.querySelector('#status'),canvas=document.querySelector('#view'),ctx=canvas.getContext('2d');
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=15'),getBytes('doom-view.ttf?v=17'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=15').then(r=>r.json()),fetch('view-schema.json?v=17').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=18'),getBytes('doom-view.ttf?v=18'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=18').then(r=>r.json()),fetch('view-schema.json?v=18').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const presets=viewSchema.presets;let qualityIndex=presets.findIndex(p=>p.key===viewSchema.default);const qualityCache=new Map([['high',{face:view,bytes:viewBytes}]]);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
@@ -24,17 +24,17 @@ let assistMode=0;
 const fresh=()=>{const p=schema.initial.slice();p[schema.state_fields.indexOf("assist")]=assistMode;return p;};
 let audioContext=null,soundEnabled=true,soundSamples={},soundBuffers={};
 const audioReady=(async()=>{try{
- const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=16'),fetch('audio-schema.json?v=16').then(r=>r.json())]);
+ const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=18'),fetch('audio-schema.json?v=18').then(r=>r.json())]);
  const a=ft.newFace(bytes);a.setPixelSize(16);
- for(const [name,e] of Object.entries(meta.effects)){const samples=new Float32Array(e.samples);let offset=0;for(const block of e.blocks){const values=outline(a,block.char,block.points);for(let i=0;i<block.samples;i++)samples[offset++]=values[i]/meta.scale;}if(offset!==e.samples)throw Error('Audio sample count');soundSamples[name]={samples,rate:meta.sample_rate};}
+ for(const [name,e] of Object.entries(meta.effects)){const samples=new Float32Array(e.samples);let offset=0;for(const block of e.blocks){const values=outline(a,block.char,block.points);for(let i=0;i<block.samples;i++)samples[offset++]=values[i]/meta.scale;}if(offset!==e.samples)throw Error('Audio sample count');soundSamples[name]={samples,rate:e.sample_rate||meta.sample_rate};}
  }catch(e){console.warn('Native effects not loaded',e)}})();
 function enableAudio(){if(!soundEnabled)return;try{audioContext??=new (window.AudioContext||window.webkitAudioContext)();if(audioContext.state==='suspended')audioContext.resume().catch(()=>{});}catch{}}
 window.addEventListener('pointerdown',enableAudio,{passive:true});window.addEventListener('keydown',enableAudio);
 document.querySelector('#assist').addEventListener('click',e=>{assistMode=1-assistMode;state[idx('assist')]=assistMode;e.target.textContent=assistMode?'Assist: on':'Assist: off';dirty=true;});
 document.querySelector('#sound').addEventListener('click',e=>{soundEnabled=!soundEnabled;e.target.textContent=soundEnabled?'Sound: on':'Sound: off';if(soundEnabled)enableAudio();});
-function playEffect(name){if(!soundEnabled||!audioContext||!soundSamples[name]||audioContext.state!=='running')return;
+function playEffect(name,level=.38){if(!soundEnabled||!audioContext||!soundSamples[name]||audioContext.state!=='running')return;
  const a=soundSamples[name];if(!soundBuffers[name]){const buffer=audioContext.createBuffer(1,a.samples.length,a.rate);buffer.copyToChannel(a.samples,0);soundBuffers[name]=buffer;}
- const source=audioContext.createBufferSource(),gain=audioContext.createGain();source.buffer=soundBuffers[name];gain.gain.value=.38;source.connect(gain).connect(audioContext.destination);source.start();
+ const source=audioContext.createBufferSource(),gain=audioContext.createGain();source.buffer=soundBuffers[name];gain.gain.value=level;source.connect(gain).connect(audioContext.destination);source.start();
 }
 const idx=name=>schema.state_fields.indexOf(name);
 let lastHud='';
@@ -68,49 +68,54 @@ function input(){
  Math.max(-16,Math.min(16,k('KeyD')-k('KeyA')+dead(sticks.left[0]))),
  Math.max(-16,Math.min(16,k('ArrowRight')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
 }
-function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));if(p[idx('shot')]!==state[idx('shot')])playEffect('shot');if(p[idx('hurt')]>state[idx('hurt')])playEffect('hurt');state=p;updateHUD(p);blocked=p[3];tickMs=performance.now()-begin;}
+function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));if(p[idx('shot')]!==state[idx('shot')])playEffect('shot');if(p[idx('hurt')]>state[idx('hurt')])playEffect('hurt');if(p[idx('enemy_sound')]!==state[idx('enemy_sound')])playEffect(['shot','fireball','bite','shotgun'][p[idx('enemy_kind')]]||'shot',.23);state=p;updateHUD(p);blocked=p[3];tickMs=performance.now()-begin;}
 // Run independent native-font glyphs concurrently, never game logic.
+const maxWorkers=Math.min(8,Math.max(2,navigator.hardwareConcurrency||2)),defaultWorkers=Math.min(6,maxWorkers);
+const workerModes=[...new Set([defaultWorkers,maxWorkers,Math.min(4,maxWorkers),1])];let workerMode=0,requestedWorkers=defaultWorkers;
 let pool=[],parallel=true,pending=false,generation=0,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=17',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=18',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
  return {worker,loaded,run(payload){return new Promise((resolve,reject)=>{const id=++requestId,timer=setTimeout(()=>{queue.delete(id);reject(Error('Renderer worker timed out'));},30000);queue.set(id,{resolve,reject,timer});worker.postMessage({id,...payload});});}};
 }
 async function initializeWorkers(){
- if(workerStarting||pool.length)return;
+ if(workerStarting||pool.length>=requestedWorkers||requestedWorkers<2)return;
  if(typeof Worker==='undefined'){workerNote=' unsupported';return;}
- workerStarting=true;const n=Math.min(4,Math.max(2,navigator.hardwareConcurrency||2));
+ workerStarting=true;const n=requestedWorkers;
  const slots=[];
  try{
-  for(let i=0;i<n;i++)slots.push(workerSlot());
+  for(let i=pool.length;i<n;i++)slots.push(workerSlot());
   await Promise.all(slots.map(async s=>{await s.run({font:'high',bytes:viewBytes,wasmBytes});s.loaded.add('high');}));
-  pool=slots;workerNote="";dirty=true;
+  pool.push(...slots);workerNote="";dirty=true;
  }catch(e){slots.forEach(s=>s.worker.terminate());workerNote=' unavailable: '+e.message;parallel=false;document.querySelector('#parallel').textContent='Render: single';dirty=true;console.warn('Parallel rendering unavailable',e);}finally{workerStarting=false;}
 }
 function serialRender(face,axis,w,h,bases){
  axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,...nativeStrip((ch,n)=>outline(face,ch,n),strip,TILE,h,bases)}));
 }
-async function parallelRender(axis,w,h,preset){
- const font=preset.key,bytes=qualityCache.get(font).bytes,cols=w/TILE,n=Math.min(pool.length,cols);
+async function parallelRender(axis,w,h,preset,workerCount){
+ const font=preset.key,bytes=qualityCache.get(font).bytes,cols=w/TILE,n=Math.min(workerCount,pool.length,cols);
  return await Promise.all(pool.slice(0,n).map(async(s,i)=>{
-  const first=Math.floor(i*cols/n),last=Math.floor((i+1)*cols/n),payload={font,axis,height:h,tile:TILE,first,last,bases:preset.bases};
+  const indices=Array.from({length:Math.ceil((cols-i)/n)},(_,j)=>i+j*n),payload={font,axis,height:h,tile:TILE,indices,bases:preset.bases};
   if(!s.loaded.has(font))payload.bytes=bytes;
   const result=await s.run(payload);s.loaded.add(font);return result;
  }));
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
- const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(idx('enemy0'),idx('assist'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view,preset=presets[qualityIndex];
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(idx('enemy0'),idx('enemy_sound'))],w=W,h=H,rev=generation,workers=parallel?Math.min(requestedWorkers,pool.length):0,face=view,preset=presets[qualityIndex];
  (async()=>{
   try{
-   const chunks=workers?await parallelRender(axis,w,h,preset):serialRender(face,axis,w,h,preset.bases);
+   const chunks=workers?await parallelRender(axis,w,h,preset,workers):serialRender(face,axis,w,h,preset.bases);
    if(rev!==generation){dirty=true;return;}
    const bitmap=ctx.createImageData(w,h);
-   for(const chunk of chunks)for(let strip=chunk.first;strip<chunk.last;strip++)for(let y=0;y<h;y++)for(let x=0;x<TILE;x++){
-    const v=chunk.pixels[(strip-chunk.first)*h*TILE+y*TILE+x],rgb=palette[v];if(!rgb)throw Error('Unexpected native palette index '+v);
-    const i=((h-1-y)*w+strip*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
+   for(const chunk of chunks){
+    const strips=chunk.indices||Array.from({length:chunk.last-chunk.first},(_,i)=>chunk.first+i);
+    for(let j=0;j<strips.length;j++)for(let y=0;y<h;y++)for(let x=0;x<TILE;x++){
+     const v=chunk.pixels[j*h*TILE+y*TILE+x],rgb=palette[v];if(!rgb)throw Error('Unexpected native palette index '+v);
+     const i=((h-1-y)*w+strips[j]*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
+    }
    }
    ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;
    updateHUD(state);
@@ -122,7 +127,9 @@ function nativeFrame(){
   }finally{pending=false;}
  })();
 }
-document.querySelector('#parallel').addEventListener('click',e=>{parallel=!parallel;if(parallel&&!pool.length){initializeWorkers();}generation++;dirty=true;e.target.textContent=parallel?'Render: parallel':'Render: single';});
+const renderButton=document.querySelector('#parallel');
+renderButton.textContent='Render: '+requestedWorkers;
+renderButton.addEventListener('click',e=>{workerMode=(workerMode+1)%workerModes.length;requestedWorkers=workerModes[workerMode];parallel=requestedWorkers>1;if(parallel)initializeWorkers();generation++;dirty=true;e.target.textContent=parallel?'Render: '+requestedWorkers:'Render: single';});
 initializeWorkers();
 updateHUD(state);
 function restart(){state=fresh();generation++;dirty=true;updateHUD(state);keys.clear();firePending=false;usePending=false;}
@@ -140,9 +147,9 @@ document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
  const next=(qualityIndex+1)%presets.length,p=presets[next];
  try{
-  if(!qualityCache.has(p.key)){e.target.textContent='Loading '+p.width+'×'+p.height+'…';const bytes=await getBytes(p.path+'?v=17'),face=ft.newFace(bytes);face.setPixelSize(16);qualityCache.set(p.key,{face,bytes});}
+  if(!qualityCache.has(p.key)){e.target.textContent='Loading '+p.width+'×'+p.height+'…';const bytes=await getBytes(p.path+'?v=18'),face=ft.newFace(bytes);face.setPixelSize(16);qualityCache.set(p.key,{face,bytes});}
   qualityIndex=next;view=qualityCache.get(p.key).face;W=p.width;H=p.height;canvas.width=W;canvas.height=H;generation++;dirty=true;
-  e.target.textContent=labels[p.key]+': '+W+'×'+H;document.querySelector('#view-download').href=p.path+'?v=17';document.querySelector('#view-download').textContent='VIEW FONT '+W+'×'+H;
+  e.target.textContent=labels[p.key]+': '+W+'×'+H;document.querySelector('#view-download').href=p.path+'?v=18';document.querySelector('#view-download').textContent='VIEW FONT '+W+'×'+H;
  }catch(err){status.textContent=String(err);e.target.textContent=labels[presets[qualityIndex].key]+': '+W+'×'+H;}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();

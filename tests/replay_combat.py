@@ -53,17 +53,19 @@ def can(p,q,heights):
 # exclusively by native state. Independent ray geometry checks visibility.
 monsters=s['enemy_count'];ix=fields.index('ex0');iy=fields.index('ey0');bul=fields.index('bullets');health=fields.index('health')
 def visible(x,y,tx,ty,heights):
- fl,ce=heights;eye=fl[sector_at(m,x,y)]+41;vx,vy=tx-x,ty-y
+ fl,ce=heights;eye=fl[sector_at(m,x,y)]+41;targetz=fl[sector_at(m,tx,ty)]+36;vx,vy=tx-x,ty-y
  seen=set()
  for cx in range(min(x,tx)//64,max(x,tx)//64+1):
   for cy in range(min(y,ty)//64,max(y,ty)//64+1):
    for a in walls.get((cx,cy),[]):
     if a in seen:continue
     seen.add(a);ax,ay,dx,dy,n2,r,u,flags=a
-    if r is not None and u is not None and max(fl[r],fl[u])<eye<min(ce[r],ce[u]):continue
     den=cross(vx,vy,dx,dy);num=cross(ax-x,ay-y,dx,dy);un=cross(ax-x,ay-y,vx,vy)
     if den<0:den,num,un=-den,-num,-un
-    if 0<num<den and 0<=un<=den:return False
+    if 0<num<den and 0<=un<=den:
+     z=eye+(targetz-eye)*num/den
+     if r is not None and u is not None and max(fl[r],fl[u])<z<min(ce[r],ce[u]):continue
+     return False
  return True
 def threat(maxdist=530):
  x,y=st[:2];h=heights(st);ts=[]

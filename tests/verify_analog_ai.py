@@ -22,7 +22,7 @@ print('Native actor collision prevents walking through live enemy')
 v=freetype.Face(str(ROOT/'dist/doom-view.ttf'));v.set_pixel_sizes(16,16)
 def pix(tile,base):
  p=initial[:];p[fields.index('flash')]=4;p[fields.index('hurt')]=5
- axis=(*p[:3],*p[7:7+s['doors']],*p[fields.index('pickup0'):fields.index('pickup0')+s['pickup_blocks']],p[fields.index('flash')],p[fields.index('hurt')],*p[fields.index('enemy0'):fields.index('assist')])
+ axis=(*p[:3],*p[7:7+s['doors']],*p[fields.index('pickup0'):fields.index('pickup0')+s['pickup_blocks']],p[fields.index('flash')],p[fields.index('hurt')],*p[fields.index('enemy0'):fields.index('enemy_sound')])
  v.set_var_design_coords(axis);out=[0]*(128*96)
  for j in range(128//tile):
   v.load_char(chr(base+j),flags);q=[y for _,y in v.glyph.outline.points]

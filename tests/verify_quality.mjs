@@ -11,7 +11,7 @@ for(const preset of presets){
   await Promise.all(workers.map(w=>send(w,{font:'test',bytes,wasmBytes})));
   let elapsed=0,fallback=0;
   for(let a=-1;a<12;a++){
-   const axes=[-416+Math.max(0,a)*6,256,Math.max(0,a)*5,...st.slice(7,7+schema.doors),...st.slice(fi.indexOf('pickup0'),fi.indexOf('pickup0')+schema.pickup_blocks),st[fi.indexOf('flash')],st[fi.indexOf('hurt')],...st.slice(fi.indexOf('enemy0'),fi.indexOf('assist'))];
+   const axes=[-416+Math.max(0,a)*6,256,Math.max(0,a)*5,...st.slice(7,7+schema.doors),...st.slice(fi.indexOf('pickup0'),fi.indexOf('pickup0')+schema.pickup_blocks),st[fi.indexOf('flash')],st[fi.indexOf('hurt')],...st.slice(fi.indexOf('enemy0'),fi.indexOf('enemy_sound'))];
    const begin=performance.now();
    const chunks=await Promise.all(workers.map((worker,i)=>send(worker,{font:'test',axis:axes,height:h,tile:8,first:Math.floor(i*cols/n),last:Math.floor((i+1)*cols/n),bases})));
    if(a<0)continue;

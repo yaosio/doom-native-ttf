@@ -378,3 +378,36 @@ cloud Node WASM results are not a promise of those FPS on every phone.
 ```sh
 node tests/verify_quality.mjs
 ```
+
+## Milestone 13: visible 3D combat and more parallel speed
+
+Enemy attack height is now interpolated along each segment and compared
+against the actual opening at every portal, including moving floors/doors.
+A regression at the real elevator trench placed a ranged enemy on floor 0
+and the player above at floor 136: the previous horizontal-only test
+incorrectly caused damage (94 health); the new 3D ray leaves health at 100.
+Demons now bite only within close melee range. Humans and shotgun enemies
+display native attack sprite frames; imps launch actual native moving fireballs
+with three-dimensional position, velocity, lifetime, portal collision and
+player impact. A test confirms an imp fireball hits a stationary player after
+four ticks (91 health), but misses a player who strafes (100 health). The
+actual Freedoom attack frames and fireball, bite and shotgun sound effects
+are included under their upstream BSD license. No music is bundled.
+
+The new recorded complete combat replay finishes in 2,146 ordinary input
+ticks with all enemies initially active and Assist enabled, collecting the
+ammo box, medkit and blue key, and ends with 61 health and 36 bullets.
+
+Further native inlining eliminated avoidable per-pixel storage operations.
+On identical original-resolution views, 1,536,000 pixels matched and mean
+single-worker time fell from 248 to 200 ms (about 19%). In a separate varied
+320×200 worker benchmark, round-robin strip assignment reduced four-worker
+time from 93 to 78 ms; six workers with round-robin achieved 57 ms, compared
+with eight at 64 ms. These are cloud measurements, not guarantees for a
+phone. The host now offers an adjustable worker count and distributes actual
+native glyphs across workers. It never renders or simulates gameplay itself.
+
+```sh
+python tests/verify_enemy_attacks.py
+python tests/verify_combat_replay.py
+```

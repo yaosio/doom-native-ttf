@@ -36,6 +36,7 @@ PICKBASE=1220;ENEMYBASE=1240;FLOORBASE=1275;FLASHREG=1290;HURTREG=1291;SPR_LIST=
 MASKBASE,MASKW,MASKH,MASKPEG,SAVEX,SAVEY,SAVESEC,ORDER,LASTORDER,BESTORDER=range(954,964)
 E_CURSOR=964;TILEWIDTH=965;TILESTRIDE=966;TINTBASE=967;PLANENUM=968;WALLNUM=969;WOFF=970;EXBASE,EYBASE,ESBASE,ALERTBASE=2100,2140,2180,2220
 E_HEAD,E_NEXT,E_COUNT=2300,2490,2600
+ATTACKBASE=2800;PBASE=2840;PROJECTILES=4;P_FIELDS=8;EMISSIVE=973
 WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
 FLOORPIX,CEILPIX,WALLPIX=8,9,10
 FLATTEX=15
@@ -91,7 +92,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    maskdesc=(masked_offset+mask[0],mask[1],mask[2],1 if l.flags&16 else 0) if mask else (-1,0,0,0)
    desc=(i,n,nf,nc,ox,oy,*tex(mids),*tex(upp),*tex(low),*maskdesc)
    j=len(bound);bound.append(desc);exits[current].append((*a,dx,dy,round(math.hypot(dx,dy)),BND_BASE+j))
- EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes);SPRSEC_BASE=LEAF_BASE+len(m.subsectors);E_DESC_BASE=SPRSEC_BASE+len(m.sectors);E_ITER=E_DESC_BASE+len(monster_list);E_QUERY=E_ITER+1;E_INIT=E_ITER+2
+ EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes);SPRSEC_BASE=LEAF_BASE+len(m.subsectors);E_DESC_BASE=SPRSEC_BASE+len(m.sectors);E_ITER=E_DESC_BASE+len(monster_list);E_QUERY=E_ITER+1;E_INIT=E_ITER+2;P_QUERY=E_ITER+3
  focal=round(width*.65)
  # Only outgoing lines of the current sector are tested. Their orientations
  # are normalized with the current sector on the right. den<0 means exit.
@@ -170,14 +171,22 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   denom=sub(push(height//2),rd(ROW)) if sign<0 else sub(rd(ROW),push(height//2))
   aa=put(FLDIST,clamp(div(rd(PLANENUM),mul(mx(denom,push(1)),push(4096))),1,WORLD_FAR))
   aa+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(FLDIST),push(384))+op('FLOOR'),push(1))),1,7))
-  aa+=put(PIX,rd(texreg)+add(rd(X),mul(mul(rd(DX),rd(FLDIST)),push(8)))+add(rd(Y),mul(mul(rd(DY),rd(FLDIST)),push(8)))+call(FLATTEX))
+  # Calculate a wrapped coordinate directly on stack: eliminate the
+  # sampler's repeated argument stores, function dispatch and pixel store.
+  def coord(origin,direction):return div(add(rd(origin),mul(mul(rd(direction),rd(FLDIST)),push(8)))+op('DUP')+op('FLOOR')+op('SUB'),push(128))
+  texel=add(add(rd(texreg),mul(coord(Y,DY),push(2048))),coord(X,DX))+op('RCVT')
+  aa+=rd(POINT)+add(add(imm(shadebase),mul(rd(SHADE),push(16384))),texel)+op('RCVT')+op('SCFS')
   return aa
- finish=rd(POINT)+rd(PIX)+op('SCFS')+put(POINT,add(rd(POINT),rd(TILEWIDTH)))+put(ROW,add(rd(ROW),push(1)))
+ finish=put(POINT,add(rd(POINT),rd(TILEWIDTH)))+put(ROW,add(rd(ROW),push(1)))
  f+=define(FLOORPIX,flat_sample(-1)+finish)
  f+=define(CEILPIX,flat_sample(1)+finish)
- a=put(CURY,sub(rd(WOFF),div(rd(WALLNUM),imm(focal*256))))
- a+=put(TV,add(rd(TBASE),mul(tiled(CURY,RY),push(2048)))+op('RCVT'))
- a+=put(PIX,add(rd(SBASE),rd(TV))+op('RCVT'))+put(WALLNUM,add(rd(WALLNUM),rd(BEST)))+finish
+ # Wall sample uses an already accumulated numerator; no intermediate
+ # world-Y or palette-index storage is required.
+ coord=sub(rd(WOFF),div(rd(WALLNUM),imm(focal*256)))
+ scaled=mul(div(mul(coord,push(2048)),rd(RY))+op('FLOOR'),push(2))
+ at_y=div(scaled+op('DUP')+op('FLOOR')+op('SUB'),push(128))
+ texel=add(rd(TBASE),mul(at_y,push(2048)))+op('RCVT')
+ a=rd(POINT)+add(rd(SBASE),texel)+op('RCVT')+op('SCFS')+put(WALLNUM,add(rd(WALLNUM),rd(BEST)))+finish
  f+=define(WALLPIX,a)
  # Dispatch and calculate invariant span values once, then use the stock
  # interpreter's LOOPCALL instead of a recursive binary CALL tree.
@@ -216,7 +225,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(SPRLO,mx(rd(CL),mx(rd(SPRBT),push(0))))+put(SPRHI,mn(rd(CH),mn(rd(SPRTP),push(height))))
  a+=rd(SPRLO)+rd(SPRHI)+op('LT')+op('IF')
  a+=put(SPRTX,clamp(mul(div(prod(rd(SPRU),push(32)),rd(SPRW))+op('FLOOR'),push(1)),0,31))
- a+=put(SPRSHADE,clamp(sub(rd(LIGHT),mul(div(rd(SPRT),push(1536))+op('FLOOR'),push(1))),1,7))
+ a+=rd(EMISSIVE)+op('IF')+put(SPRSHADE,push(7))+op('ELSE')+put(SPRSHADE,clamp(sub(rd(LIGHT),mul(div(rd(SPRT),push(1536))+op('FLOOR'),push(1))),1,7))+op('EIF')
  a+=put(SPRPTR,add(push(SPR_LIST),prod(rd(SPRCOUNT),push(7))))
  for k,v in enumerate((rd(SPRT),add(rd(SPRA),rd(SPRTX)),rd(SPRBT),rd(SPRTP),rd(SPRLO),rd(SPRHI),add(imm(shadebase),mul(rd(SPRSHADE),push(16384))))):a+=add(rd(SPRPTR),push(k))+v+op('WS')
  a+=put(SPRCOUNT,add(rd(SPRCOUNT),push(1)))+op('EIF')+op('EIF')+op('EIF')
@@ -264,7 +273,8 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    texid,w,h=sprite_tiles[name]
    return rd(EXBASE+i)+rd(EYBASE+i)+rd(SF)+imm(w)+imm(h)+imm(sprite_offset+texid)+call(SPR_CHECK)
   living=sprite_types.get(obj.type,'sarga1');dead={3004:'possl0',9:'sposl0',3001:'trool0',3002:'sargl0',58:'sargl0'}.get(obj.type,'trool0')
-  code=rd(ENEMYBASE+i)+push(0)+op('GT')+op('IF')+dynsprite(living)+op('ELSE')+dynsprite(dead)+op('EIF')
+  attack={3004:'possf1',9:'sposf1',3001:'troof1',3002:'sargf1',58:'sargf1'}.get(obj.type,living)
+  code=rd(ENEMYBASE+i)+push(0)+op('GT')+op('IF')+rd(ATTACKBASE+i)+push(0)+op('GT')+op('IF')+dynsprite(attack)+op('ELSE')+dynsprite(living)+op('EIF')+op('ELSE')+dynsprite(dead)+op('EIF')
   f+=define(E_DESC_BASE+i,code)
  a=add(rd(E_CURSOR),push(E_DESC_BASE))+op('CALL')+put(E_CURSOR,add(rd(E_CURSOR),push(E_NEXT))+op('RS'))
  f+=define(E_ITER,a)
@@ -276,6 +286,16 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
   a+=put(E_NEXT+i,add(push(E_HEAD),sec)+op('RS'))+add(push(E_HEAD),sec)+push(i)+op('WS')
   a+=add(push(E_COUNT),sec)+op('DUP')+op('RS')+push(1)+op('ADD')+op('WS')
  f+=define(E_INIT,a)
+ a=put(EMISSIVE,push(1))
+ for p in range(PROJECTILES):
+  b=PBASE+p*P_FIELDS
+  a+=rd(b)+push(0)+op('GT')+rd(b+7)+rd(SEC)+op('EQ')+op('AND')+op('IF')
+  def ball(name):
+   tile,w,h=sprite_tiles[name]
+   return rd(b+1)+rd(b+2)+sub(rd(b+3),push(h//2))+imm(w)+imm(h)+imm(sprite_offset+tile)+call(SPR_CHECK)
+  a+=sub(rd(b),mul(div(rd(b),push(2))+op('FLOOR'),push(2)))+op('IF')+ball('bal1a0')+op('ELSE')+ball('bal1b0')+op('EIF')+op('EIF')
+ a+=put(EMISSIVE,push(0))
+ f+=define(P_QUERY,a)
  # Draw one sprite row if the sampled texel is opaque and nearer than
  # the previous sprite at the same pixel. Geometry was already clipped.
  a=add(push(SPR_DEPTH),rd(SPRROW))+op('RS')+rd(SPRT)+op('GT')+op('IF')
@@ -315,7 +335,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=rd(HIT)+push(0)+op('LT')+op('IF')
  a+=put(MISS,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+put(CL,rd(CH))
  a+=op('ELSE')
- a+=rd(TESTONLY)+op('NOT')+op('IF')+add(rd(SEC),push(SPRSEC_BASE))+op('CALL')+call(E_QUERY)+op('EIF')
+ a+=rd(TESTONLY)+op('NOT')+op('IF')+add(rd(SEC),push(SPRSEC_BASE))+op('CALL')+call(E_QUERY)+call(P_QUERY)+op('EIF')
  a+=rd(COUNT)+push(0)+op('EQ')+op('IF')+put(SAVED_FIRST,rd(BEST))+op('EIF')
  a+=put(COUNT,add(rd(COUNT),push(1)))+put(LASTLINE,rd(HITLINE))
  a+=put(PF,project(SF))+put(PC,project(SC))
@@ -372,6 +392,8 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  # Glyph stores a row-major tile; span fills have already written it.
  a+=put(COL,add(rd(COL),push(1)));f+=define(COLUMN,a)
  setup=['SVTCA[0]']+op('GETVARIATION')
+ for i in reversed(range(PROJECTILES*P_FIELDS)):setup+=wr(PBASE+i)
+ for i in reversed(range(len(monster_list))):setup+=wr(ATTACKBASE+i)
  for base in (ALERTBASE,ESBASE,EYBASE,EXBASE):
   for i in reversed(range(len(monster_list))):setup+=wr(base+i)
  for i in reversed(range(len(floors))):setup+=wr(FLOORBASE+i)
@@ -380,7 +402,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  for i in reversed(range(pickblocks)):setup+=wr(PICKBASE+i)
  for i in reversed(range(len(doors))):setup+=wr(DOORBASE+i)
  setup+=wr(A)+wr(Y)+wr(X)
- setup+=put(C,add(rd(A),push(COS))+op('RS'))+put(S,add(rd(A),push(SIN))+op('RS'))
+ setup+=put(EMISSIVE,push(0))+put(C,add(rd(A),push(COS))+op('RS'))+put(S,add(rd(A),push(SIN))+op('RS'))
  setup+=call(NODE_BASE+len(m.nodes)-1)+put(SEC,rd(SEC0))+add(rd(SEC),push(INFO_BASE))+op('CALL')+put(EYE,add(rd(SF),push(41)))
  def shape(n):
   p=TTGlyphPen(None)
@@ -413,7 +435,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),**debug,**frames})
  fb.setupHorizontalMetrics({n:(1024,0) for n in fb.font.getGlyphOrder()});fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT Portal View','styleName':'Regular'});fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]+[('FLSH','Pistol flash'),('HURT','Damage flash')]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monster_list))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]+[(f'X{i:03d}',f'Enemy x {i}') for i in range(len(monster_list))]+[(f'Y{i:03d}',f'Enemy y {i}') for i in range(len(monster_list))]+[(f'Q{i:03d}',f'Enemy sector {i}') for i in range(len(monster_list))]+[(f'A{i:03d}',f'Enemy awake {i}') for i in range(len(monster_list))]],instances=[]);fb.setupGvar({})
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]+[('FLSH','Pistol flash'),('HURT','Damage flash')]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monster_list))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]+[(f'X{i:03d}',f'Enemy x {i}') for i in range(len(monster_list))]+[(f'Y{i:03d}',f'Enemy y {i}') for i in range(len(monster_list))]+[(f'Q{i:03d}',f'Enemy sector {i}') for i in range(len(monster_list))]+[(f'A{i:03d}',f'Enemy awake {i}') for i in range(len(monster_list))]+[(f'K{i:03d}',f'Enemy attack {i}') for i in range(len(monster_list))]+[(f'J{i:03d}',f'Projectile {i}') for i in range(PROJECTILES*P_FIELDS)]],instances=[]);fb.setupGvar({})
  prep=[]
  for j in range(len(m.sectors)):prep+=put(E_HEAD+j,push(-1))+put(E_COUNT+j,push(0))
  for i in range(256):prep+=put(COS+i,push(round(math.cos(i*math.tau/256)*512)))+put(SIN+i,push(round(math.sin(i*math.tau/256)*512)))
@@ -421,7 +443,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  for tag,asm in [('prep',prep),('fpgm',f)]:
   table=newTable(tag);table.program=program(asm);fb.font[tag]=table
  cvt=newTable('cvt ');cvt.values=array('h',list(atlas));fb.font['cvt ']=cvt
- fb.font['maxp'].maxStackElements=256;fb.font['maxp'].maxStorage=E_COUNT+len(m.sectors);fb.font['maxp'].maxFunctionDefs=E_INIT+1;fb.font['maxp'].maxSizeOfInstructions=30000
+ fb.font['maxp'].maxStackElements=384;fb.font['maxp'].maxStorage=PBASE+PROJECTILES*P_FIELDS;fb.font['maxp'].maxFunctionDefs=P_QUERY+1;fb.font['maxp'].maxSizeOfInstructions=30000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
  fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_name('view-schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4,'view_base':view_base,'debug_base':debug_base,'half_base':half_base,'quarter_base':quarter_base}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
 if __name__=='__main__':compile(load(sys.argv[1]),sys.argv[2],*map(int,sys.argv[3:5]))
