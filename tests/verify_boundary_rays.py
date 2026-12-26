@@ -11,7 +11,7 @@ points.extend((p.x,p.y) for p in rng.sample(things(m),32));points=[p for p in po
 f=freetype.Face(str(ROOT/'dist/doom-view.ttf'));f.set_pixel_sizes(16,16);n=0;t0=time.monotonic()
 for x,y in points:
  for a in range(0,256,32):
-  f.set_var_design_coords((x,y,a,*([0]*(s['doors']+s['pickup_blocks'])),0,0,*s['initial'][s['state_fields'].index('enemy0'):]))
+  f.set_var_design_coords((x,y,a,*([0]*(s['doors']+s['pickup_blocks'])),0,0,*s['initial'][s['state_fields'].index('enemy0'):s['state_fields'].index('assist')]))
   for strip in range(16):
    f.load_char(chr(0xe330+strip),flags);v=[q[1] for q in f.glyph.outline.points]
    assert all(z==0 for z in v[3::4]),(x,y,a,strip,v[3::4]);n+=8

@@ -6,7 +6,7 @@ const status=document.querySelector('#status'),canvas=document.querySelector('#v
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=14'),getBytes('doom-view.ttf?v=14'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=14').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=15'),getBytes('doom-view.ttf?v=14'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=15').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
 function axes(font,values){
@@ -19,7 +19,8 @@ function outline(font,ch,n){
  if(count!==n)throw Error('Unexpected outline point count '+count);
  return Int32Array.from({length:n},(_,i)=>m.getValue(p+i*8+4,'i32'));
 }
-const fresh=()=>schema.initial.slice();
+let assistMode=0;
+const fresh=()=>{const p=schema.initial.slice();p[schema.state_fields.indexOf("assist")]=assistMode;return p;};
 let audioContext=null,soundEnabled=true,soundSamples={},soundBuffers={};
 const audioReady=(async()=>{try{
  const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=14'),fetch('audio-schema.json?v=14').then(r=>r.json())]);
@@ -28,6 +29,7 @@ const audioReady=(async()=>{try{
  }catch(e){console.warn('Native effects not loaded',e)}})();
 function enableAudio(){if(!soundEnabled)return;try{audioContext??=new (window.AudioContext||window.webkitAudioContext)();if(audioContext.state==='suspended')audioContext.resume().catch(()=>{});}catch{}}
 window.addEventListener('pointerdown',enableAudio,{passive:true});window.addEventListener('keydown',enableAudio);
+document.querySelector('#assist').addEventListener('click',e=>{assistMode=1-assistMode;state[idx('assist')]=assistMode;e.target.textContent=assistMode?'Assist: on':'Assist: off';dirty=true;});
 document.querySelector('#sound').addEventListener('click',e=>{soundEnabled=!soundEnabled;e.target.textContent=soundEnabled?'Sound: on':'Sound: off';if(soundEnabled)enableAudio();});
 function playEffect(name){if(!soundEnabled||!audioContext||!soundSamples[name]||audioContext.state!=='running')return;
  const a=soundSamples[name];if(!soundBuffers[name]){const buffer=audioContext.createBuffer(1,a.samples.length,a.rate);buffer.copyToChannel(a.samples,0);soundBuffers[name]=buffer;}
@@ -99,7 +101,7 @@ async function parallelRender(axis,w,h){
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
- const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(schema.state_fields.indexOf('enemy0'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(idx('enemy0'),idx('assist'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
  (async()=>{
   try{
    const chunks=workers?await parallelRender(axis,w,h):serialRender(face,axis,w,h);

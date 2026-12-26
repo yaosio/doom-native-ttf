@@ -57,7 +57,7 @@ v=freetype.Face(str(ROOT/'dist/doom-view.ttf'));v.set_pixel_sizes(16,16)
 def view(flash,hurt,dead=False):
  st=s['initial'][:];st[:3]=[e.x-80,e.y,0]
  if dead:st[fields.index('enemy0')]=0
- v.set_var_design_coords((*st[:3],*st[7:7+s['doors']],*st[fields.index('pickup0'):fields.index('pickup0')+s['pickup_blocks']],flash,hurt,*st[fields.index('enemy0'):]))
+ v.set_var_design_coords((*st[:3],*st[7:7+s['doors']],*st[fields.index('pickup0'):fields.index('pickup0')+s['pickup_blocks']],flash,hurt,*st[fields.index('enemy0'):fields.index('assist')]))
  out=[]
  for i in range(16):
   v.load_char(chr(0xe310+i),flags);out.extend(y for _,y in v.glyph.outline.points)

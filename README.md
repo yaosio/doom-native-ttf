@@ -316,3 +316,20 @@ python tests/verify_audio.py
 python tests/verify_analog_ai.py
 python tests/replay_route.py
 ```
+
+## Milestone 10: completed combat run, optional Assist
+
+The first full native combat replay reached the actual level exit from spawn
+with every enemy initially alive and pursuing. The script used ordinary
+movement, turn, Use and Fire inputs only. It collected the ammo box revealed
+by the pillar switch, a medkit and the blue key, rode the actual lift,
+fought enemies and reached the exit with 40 health and 31 bullets in
+**2,183 native ticks**. This run used the optional reduced-damage Assist
+setting: two health lost without armor and one with armor, versus normal
+six/four. Normal mode is unchanged; Assist is a project-specific accessibility
+option, not a claim of exact classic Doom difficulty rules.
+
+```sh
+python tests/verify_combat_replay.py   # replay every recorded input, no planner
+python tests/replay_combat.py           # reproduce the input-search process
+```

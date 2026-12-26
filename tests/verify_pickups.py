@@ -18,7 +18,7 @@ for i,t in enumerate(items):
 print(len(items),'pickup coordinates correctly collect exactly once')
 v=freetype.Face(str(ROOT/'dist/doom-view.ttf'));v.set_pixel_sizes(16,16)
 def render(x,y,a,mask):
- v.set_var_design_coords((x,y,a,*([0]*s['doors']),*mask,0,0,*s["initial"][s["state_fields"].index("enemy0"):]))
+ v.set_var_design_coords((x,y,a,*([0]*s['doors']),*mask,0,0,*s["initial"][s["state_fields"].index("enemy0"):s["state_fields"].index("assist")]))
  p=[]
  for i in range(16):
   v.load_char(chr(0xe310+i),flags);p.extend(q[1] for q in v.glyph.outline.points)
