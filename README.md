@@ -135,3 +135,38 @@ python tests/verify_portals.py
 Dynamic doors, masked wall/sprites, weapons, enemy behavior, health, ammo,
 pickups, exits, and directional step height are still in progress. This is
 a native map-exploration prototype, not yet the completed game.
+
+## Milestone 4: higher-resolution view and native doors
+
+The default native pixel buffer is now **128×96** (12,288 pixels, 78% more
+than the previous 96×72 view). Select "Quality: fast" to use a separate
+96×72 font instead. Both fonts compute pixels themselves, rather than
+upscaling a low-resolution image.
+
+We increased angular precision eightfold and intersection depth precision
+fourfold. Degenerate corners are detected inside the font; a ray is retried
+with small deterministic subpixel perturbations if its sector has no reachable
+exit. Across all 256 camera angles at spawn, the native diagnostics report
+zero missing or unfinished rays (24,576 fast-mode rays and 32,768 high-mode
+rays), compared with 453 missed rays under the earlier integer traversal.
+The same simulator now updates 15 movable door sectors, detects manual,
+key-locked and walk-triggered doors, handles opening/closing, adjusts collision
+clearance, and recognizes the exit trigger. The renderer shares the door
+state via opaque numeric axes. Keys are not yet collectible; combat, sprites,
+and remaining specials are still work in progress.
+
+Measured with the same stock FreeType WASM on the cloud computer, 12
+moving/turning frames averaged 120 ms at fast resolution and 187 ms at high.
+The higher mode is optional because phone performance varies.
+
+```sh
+python src/native_game.py assets/freedoom-e1m1.wad dist/doom-state.ttf
+python src/native_game_view.py assets/freedoom-e1m1.wad dist/doom-view-fast.ttf 96 72
+python src/native_game_view.py assets/freedoom-e1m1.wad dist/doom-view.ttf 128 96
+python tests/verify_game.py
+npm install
+node tests/verify_game_wasm.mjs
+```
+
+The older verification scripts target the earlier static/portal builds,
+not the new dynamic font ABI.

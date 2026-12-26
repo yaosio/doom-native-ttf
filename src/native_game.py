@@ -1,0 +1,245 @@
+"""Native Doom gameplay state kernel with moving doors and use actions.
+
+A TrueType state glyph receives movement, use, key and door axes; native bytecode turns the
+player, resolves X/Y movement using finite-radius line collision, and writes
+the updated state into glyph outline points. The application only copies
+input and output; no collision/movement happens in a JavaScript engine.
+"""
+from pathlib import Path
+import math,sys
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import newTable
+from fontTools.ttLib.tables.ttProgram import Program
+from wad import load
+from doors import topology
+import json
+def op(s):return [s+'[ ]']
+def push(*v):return ['NPUSHW[ ]' if len(v)>8 else 'PUSHW[ ]',*map(str,v)]
+def imm(v):
+ if -32768<=v<=32767:return push(v)
+ hi,lo=divmod(v,256)
+ return imm(hi)+push(16384)+op('MUL')+push(lo)+op('ADD')
+def rd(i):return push(i)+op('RS')
+def wr(i):return push(i)+op('SWAP')+op('WS')
+def put(i,a):return a+wr(i)
+def add(a,b):return a+b+op('ADD')
+def sub(a,b):return a+b+op('SUB')
+def mul(a,b):return a+b+op('MUL')
+def prod(a,b):return mul(mul(a,push(4096)),b)
+def program(a):p=Program();p.fromAssembly(a);return p
+def define(fn,a):return push(fn)+op('FDEF')+a+op('ENDF')
+X,Y,A,F,S,T=range(6)
+NX,NY,BLOCKED,OX,OY,DX,DY,C,E,FN,LEN,THRESH,DOT,CR,IX,IY=range(6,22)
+BLOCK_CHECK=0;WALL=1;USE_TEST=2;WALK_TEST=3;CELL_BASE=4;R=16;STEP=12
+USE,KEYS,LASTUSE,WON,CURSEC,OLX,OLY,UC,US,UNUM,UDEN,UUN,UDIST,UDESC,UBEST,USELOCK=range(25,41)
+DOORBASE=600;WAIT=70
+def mx(a,b):return a+b+op('MAX')
+def mn(a,b):return a+b+op('MIN')
+def wrap(a):return a+push(256)+op('ADD')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')
+def compile(m,out):
+ doors,door_index,actions,walk=topology(m)
+ xs,ys=zip(*m.vertices)
+ minx=(min(xs)-64)//64*64;miny=(min(ys)-64)//64*64
+ nx=(max(xs)-minx)//64+3;ny=(max(ys)-miny)//64+3
+ walls=[]
+ for i in m.static_blockers():
+  l=m.lines[i];a=m.vertices[l.a];b=m.vertices[l.b]
+  if a==b:continue
+  dx,dy=b[0]-a[0],b[1]-a[1];n2=dx*dx+dy*dy;threshold=math.isqrt(R*R*n2)
+  r,s=m.line_sectors(l);dyn=[]
+  if r is not None and s is not None and not(l.flags&1) and abs(m.sectors[r].floor-m.sectors[s].floor)<=24:
+   needed=max(m.sectors[r].floor,m.sectors[s].floor)+56
+   for sec in (r,s):
+    if sec in door_index:
+     q=door_index[sec];need=needed-m.sectors[sec].ceiling
+     if need>0 and need<=doors[q].delta:dyn.append((q,need))
+     elif need>doors[q].delta:dyn=[];break
+    elif m.sectors[sec].ceiling<needed:dyn=[];break
+  walls.append((a[0],a[1],dx,dy,n2,threshold,tuple(dyn)))
+ cells=[[] for _ in range(nx*ny)]
+ for w in walls:
+  x,y,dx,dy,*_=w
+  for iy in range(max(0,(min(y,y+dy)-R-miny)//64),min(ny-1,(max(y,y+dy)+R-miny)//64)+1):
+   for ix in range(max(0,(min(x,x+dx)-R-minx)//64),min(nx-1,(max(x,x+dx)+R-minx)//64)+1):
+    cells[iy*nx+ix].append(w)
+ # Actual collision predicates: compare endpoint distance squared; for interior
+ # projection, compare absolute cross product with exact floor(r*length).
+ code=[]
+ for i in (THRESH,LEN,DY,DX,OY,OX):code+=wr(i)
+ code+=rd(BLOCKED)+op('NOT')+op('IF')
+ code+=put(C,sub(rd(NX),rd(OX)))+put(E,sub(rd(NY),rd(OY)))
+ code+=put(DOT,add(prod(rd(C),rd(DX)),prod(rd(E),rd(DY))))
+ sq=lambda addr:prod(rd(addr),rd(addr))
+ code+=rd(DOT)+push(0)+op('LTEQ')+op('IF')+put(BLOCKED,add(sq(C),sq(E))+push(R*R)+op('LTEQ'))
+ code+=op('ELSE')+rd(DOT)+rd(LEN)+op('GTEQ')+op('IF')
+ code+=put(C,sub(rd(C),rd(DX)))+put(E,sub(rd(E),rd(DY)))
+ code+=put(BLOCKED,add(sq(C),sq(E))+push(R*R)+op('LTEQ'))
+ code+=op('ELSE')+put(CR,sub(prod(rd(C),rd(DY)),prod(rd(E),rd(DX))))+put(BLOCKED,rd(CR)+op('ABS')+rd(THRESH)+op('LTEQ'))
+ code+=op('EIF')+op('EIF')+op('EIF')
+ f=define(WALL,code)
+ # Cell index from exact native FLOOR, not a host spatial lookup.
+ a=put(BLOCKED,push(0))
+ a+=put(IX,mul(sub(rd(NX),imm(minx))+op('FLOOR'),push(1)))
+ a+=put(IY,mul(sub(rd(NY),imm(miny))+op('FLOOR'),push(1)))
+ for i,n in ((IX,nx),(IY,ny)):
+  a+=rd(i)+push(0)+op('GTEQ')+rd(i)+push(n)+op('LT')+op('AND')
+ a+=op('AND')+op('IF')+add(add(rd(IX),mul(rd(IY),push(nx*64))),push(CELL_BASE))+op('CALL')
+ a+=op('ELSE')+put(BLOCKED,push(1))+op('EIF')
+ f+=define(BLOCK_CHECK,a)
+ # Share identical cell geometry instead of defining full wall checks per cell.
+ unique={};defs=[];indices=[]
+ for cell in cells:
+  key=tuple(cell)
+  if key not in unique:
+   unique[key]=len(defs);defs.append(key)
+  indices.append(unique[key])
+ base=CELL_BASE+len(cells)
+ for i,v in enumerate(indices):f+=define(CELL_BASE+i,push(base+v)+op('CALL'))
+ for i,cell in enumerate(defs):
+  a=[]
+  for w in cell:
+   if w[-1]:
+    # Dynamic doors may cease to block once the actual opening fits a player.
+    for j,need in w[-1]:
+     a+=rd(DOORBASE+j)+op('ABS')+imm(need)+op('GTEQ')
+    for _ in range(len(w[-1])-1):a+=op('AND')
+    a+=op('NOT')+op('IF')
+   for v in w[:-1]:a+=imm(v)
+   a+=push(WALL)+op('CALL')
+   if w[-1]:a+=op('EIF')
+  f+=define(base+i,a)
+ # Native BSP and use-ray query on actual sector boundary descriptors.
+ nodebase=base+len(defs);leafbase=nodebase+len(m.nodes)
+ actionbase=leafbase+len(m.subsectors)
+ secactionbase=actionbase+len(actions)
+ def child(c):return leafbase+(c&32767) if c&32768 else nodebase+c
+ for j,node in enumerate(m.nodes):
+  x,y,dx,dy,*_,right,left=node
+  a=sub(prod(imm(dx),sub(rd(Y),imm(y))),prod(imm(dy),sub(rd(X),imm(x))))
+  a+=push(0)+op('GT')+op('IF')+push(child(left))+op('CALL')+op('ELSE')+push(child(right))+op('CALL')+op('EIF')
+  f+=define(nodebase+j,a)
+ for j,(n,first) in enumerate(m.subsectors):
+  seg=m.segs[first];line=m.lines[seg[3]];side=line.left if seg[4] else line.right
+  if side==65535:side=line.right if line.right!=65535 else line.left
+  f+=define(leafbase+j,put(CURSEC,push(m.sides[side][-1])))
+ def cross(a,b,c,d):return sub(prod(a,d),prod(b,c))
+ # For use, the nearest actionable line in the current sector within 64
+ # world units wins. A locked action won't open unless the correct key is set.
+ a=[]
+ for i in (UDESC,DY,DX,OY,OX):a+=wr(i)
+ a+=put(UDEN,cross(rd(UC),rd(US),rd(DX),rd(DY)))
+ a+=put(UNUM,cross(sub(rd(OX),rd(X)),sub(rd(OY),rd(Y)),rd(DX),rd(DY)))
+ a+=put(UUN,cross(sub(rd(OX),rd(X)),sub(rd(OY),rd(Y)),rd(UC),rd(US)))
+ a+=rd(UDEN)+push(0)+op('NEQ')+op('IF')
+ a+=rd(UDEN)+push(0)+op('LT')+op('IF')
+ for i in (UDEN,UNUM,UUN):a+=put(i,rd(i)+op('NEG'))
+ a+=op('EIF')+rd(UNUM)+push(0)+op('GTEQ')+rd(UUN)+push(0)+op('GTEQ')+op('AND')+rd(UUN)+rd(UDEN)+op('LTEQ')+op('AND')+op('IF')
+ a+=put(UDIST,rd(UNUM)+rd(UDEN)+op('DIV'))
+ a+=rd(UDIST)+rd(UBEST)+op('LT')+op('IF')+put(UBEST,rd(UDIST))+put(USELOCK,rd(UDESC))+op('EIF')+op('EIF')+op('EIF')
+ f+=define(USE_TEST,a)
+ per_sec=[[] for _ in m.sectors]
+ for j,(lineidx,sec,door,key) in enumerate(actions):
+  l=m.lines[lineidx];p,q=m.vertices[l.a],m.vertices[l.b];v=(*p,q[0]-p[0],q[1]-p[1],actionbase+j)
+  per_sec[sec].append(v)
+  if door<0:code=put(WON,push(1))
+  else:
+   d=doors[door];reg=DOORBASE+door
+   # Initial locked doors remain closed until a key pickup is implemented.
+   code=[]
+   if key:
+    # Keys bitfield represented by binary mask. Check relevant bit with
+    # integer quotient/remainder; every key value is a power of two.
+    code+=put(C,mul(rd(KEYS)+push(key)+op('DIV')+op('FLOOR'),push(1)))
+    code+=sub(rd(C),mul(rd(C)+push(2)+op('DIV')+op('FLOOR'),push(2)))+push(1)+op('EQ')+op('IF')
+   code+=rd(reg)+push(0)+op('LTEQ')+op('IF')+put(reg,mx(rd(reg)+op('ABS'),push(d.speed)))+op('ELSE')
+   code+=rd(reg)+push(d.delta)+op('GTEQ')+op('IF')+put(reg,push(d.delta))+op('EIF')+op('EIF')
+   if key:code+=op('EIF')
+  f+=define(actionbase+j,code)
+ for j,lines in enumerate(per_sec):
+  a=[]
+  for v in lines:
+   for q in v:a+=imm(q)
+   a+=push(USE_TEST)+op('CALL')
+  f+=define(secactionbase+j,a)
+ # Walk triggers intersect the segment of the actual native movement, not
+ # the requested motion. A one-shot tag door stays open when triggered.
+ a=[]
+ for i in (UDESC,DY,DX,OY,OX):a+=wr(i)
+ a+=put(UC,sub(rd(X),rd(OLX)))+put(US,sub(rd(Y),rd(OLY)))
+ a+=put(UDEN,cross(rd(UC),rd(US),rd(DX),rd(DY)))
+ a+=put(UNUM,cross(sub(rd(OX),rd(OLX)),sub(rd(OY),rd(OLY)),rd(DX),rd(DY)))
+ a+=put(UUN,cross(sub(rd(OX),rd(OLX)),sub(rd(OY),rd(OLY)),rd(UC),rd(US)))
+ a+=rd(UDEN)+push(0)+op('NEQ')+op('IF')
+ a+=rd(UDEN)+push(0)+op('LT')+op('IF')
+ for i in (UDEN,UNUM,UUN):a+=put(i,rd(i)+op('NEG'))
+ a+=op('EIF')+rd(UNUM)+push(0)+op('GTEQ')+rd(UNUM)+rd(UDEN)+op('LTEQ')+op('AND')+rd(UUN)+push(0)+op('GTEQ')+op('AND')+rd(UUN)+rd(UDEN)+op('LTEQ')+op('AND')+op('IF')
+ a+=rd(UDESC)+op('DUP')+op('RS')+push(2)+op('MAX')+op('WS')+op('EIF')+op('EIF')
+ f+=define(WALK_TEST,a)
+ prep=[]
+ for i in range(256):
+  for start,v in ((64,math.cos(i*math.tau/256)),(320,math.sin(i*math.tau/256))):
+   prep+=put(start+i,push(round(v*64)))
+ # Native movement: turn, transform forward and strafe through sine/cosine,
+ # slide independently on X and Y, returning the new player state.
+ a=['SVTCA[0]']+op('GETVARIATION')
+ for i in reversed(range(len(doors))):a+=wr(DOORBASE+i)
+ for i in (WON,LASTUSE,KEYS,USE,T,S,F,A,Y,X):a+=wr(i)
+ a+=put(OLX,rd(X))+put(OLY,rd(Y))
+ # Native door timers. Encoded positive rise, positive hold timer above
+ # maximum, negative closing rise, zero closed. Renderer receives same state.
+ for j,d in enumerate(doors):
+  reg=DOORBASE+j
+  a+=rd(reg)+push(0)+op('GT')+op('IF')
+  a+=rd(reg)+push(d.delta)+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(d.speed)),push(d.delta)))
+  a+=op('ELSE')
+  if not d.stay:
+   a+=rd(reg)+push(d.delta+WAIT)+op('LT')+op('IF')+put(reg,add(rd(reg),push(1)))+op('ELSE')+put(reg,push(-d.delta))+op('EIF')
+  a+=op('EIF')+op('ELSE')+rd(reg)+push(0)+op('LT')+op('IF')
+  # Do not crush the player while they occupy the doorway.
+  x0,x1,y0,y1=d.bbox
+  a+=rd(X)+imm(x0)+op('GTEQ')+rd(X)+imm(x1)+op('LTEQ')+op('AND')+rd(Y)+imm(y0)+op('GTEQ')+op('AND')+rd(Y)+imm(y1)+op('LTEQ')+op('AND')
+  a+=op('IF')+put(reg,rd(reg)+op('ABS'))+op('ELSE')+put(reg,mn(add(rd(reg),push(d.speed)),push(0)))+op('EIF')+op('EIF')+op('EIF')
+ a+=put(A,wrap(add(rd(A),mul(rd(T),push(5*64)))))
+ cos=add(rd(A),push(64))+op('RS');sin=add(rd(A),push(320))+op('RS')
+ a+=put(FN,mul(rd(F),push(STEP*64)))+put(THRESH,mul(rd(S),push(STEP*64)))
+ a+=put(NX,add(rd(X),sub(mul(cos,rd(FN)),mul(sin,rd(THRESH)))))
+ dd=add(mul(sin,rd(FN)),mul(cos,rd(THRESH)))
+ a+=put(DOT,dd)+put(NY,rd(Y))
+ # Preserve intended Y delta in a dedicated register above scratch range.
+ a+=put(23,rd(DOT))+push(BLOCK_CHECK)+op('CALL')
+ a+=rd(BLOCKED)+op('NOT')+op('IF')+put(X,rd(NX))+op('EIF')
+ a+=put(24,rd(BLOCKED))+put(NX,rd(X))+put(NY,add(rd(Y),rd(23)))+push(BLOCK_CHECK)+op('CALL')
+ a+=rd(BLOCKED)+op('NOT')+op('IF')+put(Y,rd(NY))+op('EIF')
+ a+=put(BLOCKED,rd(BLOCKED)+rd(24)+op('OR'))
+ # Use action on rising edge. Find current sector natively and closest usable line.
+ a+=rd(USE)+push(0)+op('GT')+rd(LASTUSE)+push(0)+op('EQ')+op('AND')+op('IF')
+ a+=push(nodebase+len(m.nodes)-1)+op('CALL')+put(UC,cos)+put(US,sin)+put(UBEST,push(65))+put(USELOCK,push(-1))
+ a+=add(rd(CURSEC),push(secactionbase))+op('CALL')+rd(USELOCK)+push(0)+op('GTEQ')+op('IF')+rd(USELOCK)+op('CALL')+op('EIF')+op('EIF')
+ for lineidx,j in walk:
+  l=m.lines[lineidx];p,q=m.vertices[l.a],m.vertices[l.b]
+  for val in (*p,q[0]-p[0],q[1]-p[1],DOORBASE+j):a+=imm(val)
+  a+=push(WALK_TEST)+op('CALL')
+ output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)))
+ for point,reg in enumerate(output):a+=push(point)+rd(reg)+op('SCFS')
+ size=((len(output)+3)//4)*4
+ p=TTGlyphPen(None)
+ for i in range(size//4):
+  p.moveTo((i*4,0));p.lineTo((i*4+1,0));p.lineTo((i*4+1,1));p.lineTo((i*4,1));p.closePath()
+ g=p.glyph();g.program=program(a)
+ fb=FontBuilder(1024,isTTF=True);fb.setupGlyphOrder(['.notdef','state']);fb.setupCharacterMap({0xe300:'state'})
+ fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),'state':g});fb.setupHorizontalMetrics({'.notdef':(1024,0),'state':(1024,0)})
+ fb.setupHorizontalHeader(ascent=1024,descent=0)
+ fb.setupNameTable({'familyName':'Doom Native TT State Probe','styleName':'Regular'})
+ fb.setupOS2();fb.setupPost()
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]],instances=[])
+ fb.setupGvar({})
+ for tag,asm in [('fpgm',f),('prep',prep)]:
+  table=newTable(tag);table.program=program(asm);fb.font[tag]=table
+ fb.font['maxp'].maxStackElements=64;fb.font['maxp'].maxStorage=DOORBASE+len(doors);fb.font['maxp'].maxFunctionDefs=secactionbase+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=8192
+ fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
+ fb.save(out)
+ Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]},separators=(',',':')))
+ print(f'{out}: {Path(out).stat().st_size} bytes; {len(walls)} blocking segments, {len(cells)} cells, {len(defs)} unique cell lists')
+if __name__=='__main__':
+ compile(load(sys.argv[1]),sys.argv[2])

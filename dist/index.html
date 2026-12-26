@@ -49,21 +49,21 @@
 </style></head><body><main>
 <header><span>DOOM / NATIVE FONT LAB</span><span class="badge">EARLY PROTOTYPE</span></header>
 <h1>DOOM in TrueType</h1>
-<p>Explore a real Doom-format Freedoom E1M1 map. The actual two TrueType programs calculate movement, wall collisions, sector-adjacency rays, height-changing portals, per-sector textured floors and ceilings. The host copies the numeric state and palette pixels. This is an early exploration test, not a complete playable Doom level yet.</p>
-<div class="screen"><canvas id="view" width="96" height="72" aria-label="Native TrueType first-person map view"></canvas></div>
-<div id="status" role="status">Loading standard FreeType and fonts…</div><div class="top-controls"><button id="landscape">Fullscreen / landscape</button><button id="reset">Restart</button></div><div id="rotate-hint" class="rotate-hint">Rotate your phone sideways for the full game layout.</div>
+<p>Explore a real Doom-format Freedoom E1M1 map. The actual two TrueType programs calculate movement, wall collisions, sector-adjacency rays, height-changing portals, opening doors, use triggers, per-sector textured floors and ceilings. The host copies the numeric state and palette pixels. This is an early exploration test, not a complete playable Doom level yet.</p>
+<div class="screen"><canvas id="view" width="128" height="96" aria-label="Native TrueType first-person map view"></canvas></div>
+<div id="status" role="status">Loading standard FreeType and fonts…</div><div class="top-controls"><button id="landscape">Fullscreen / landscape</button><button id="reset">Restart</button><button id="quality">Quality: high</button></div><div id="rotate-hint" class="rotate-hint">Rotate your phone sideways for the full game layout.</div>
 <div class="dual" aria-label="Mobile controls">
 <div class="control-cluster left-cluster">
  <div class="stick-area"><div class="label">MOVE / STRAFE</div><div id="left-stick" class="stick" aria-label="Move and strafe virtual stick"><div class="thumb"></div></div></div>
  <button class="action fire" data-action="fire" aria-label="Fire, left hand" disabled title="Combat not implemented yet">FIRE</button>
- <button class="action use" data-action="use" aria-label="Use, left hand" disabled title="Doors not implemented yet">USE</button>
+ <button class="action use" data-action="use" aria-label="Use, left hand" title="Use doors and switches">USE</button>
 </div>
 <div class="control-cluster right-cluster">
  <div class="stick-area"><div class="label">TURN</div><div id="right-stick" class="stick" aria-label="Turn virtual stick"><div class="thumb"></div></div></div>
  <button class="action fire" data-action="fire" aria-label="Fire, right hand" disabled title="Combat not implemented yet">FIRE</button>
- <button class="action use" data-action="use" aria-label="Use, right hand" disabled title="Doors not implemented yet">USE</button>
+ <button class="action use" data-action="use" aria-label="Use, right hand" title="Use doors and switches">USE</button>
 </div>
 </div>
-<div class="controlbar"><a href="doom-state.ttf" download>STATE FONT</a><a href="doom-view.ttf?v=5" download>VIEW FONT</a><a href="https://github.com/yaosio/doom-native-ttf">SOURCE</a></div>
-<p class="footnote">Desktop: WASD move/strafe, left/right arrows turn. Mobile: left stick moves, right stick turns. The duplicated Fire and Use buttons support either hand and will activate when the corresponding native gameplay routines are implemented. Original commercial DOOM is not bundled; Freedoom map and graphics are redistributed under their license.</p>
-</main><script type="module" src="host.mjs?v=5"></script></body></html>
+<div class="controlbar"><a href="doom-state.ttf?v=6" download>STATE FONT</a><a href="doom-view.ttf?v=6" download>VIEW FONT</a><a href="https://github.com/yaosio/doom-native-ttf">SOURCE</a></div>
+<p class="footnote">Desktop: WASD move/strafe, left/right arrows turn, E uses doors and switches. Mobile: left stick moves, right stick turns. Both Use buttons activate real native doors and exits. Fire is not implemented yet. High quality is 128×96 true native pixels; switch to fast quality (96×72) if needed. Original commercial DOOM is not bundled; Freedoom map and graphics are redistributed under their license.</p>
+</main><script type="module" src="host.mjs?v=6"></script></body></html>
