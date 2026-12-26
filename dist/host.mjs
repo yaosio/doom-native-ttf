@@ -43,23 +43,24 @@ function input(){
 }
 function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;axes(sim,[...state.slice(0,3),...cmd,use,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,7+schema.doors);dirty=dirty||p.some((v,i)=>v!==state[i]);state=p;blocked=p[3];tickMs=performance.now()-begin;}
 // Run independent native-font glyphs concurrently, never game logic.
-let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0;
+let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=7',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=8',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
  return {worker,loaded,run(payload){return new Promise((resolve,reject)=>{const id=++requestId,timer=setTimeout(()=>{queue.delete(id);reject(Error('Renderer worker timed out'));},15000);queue.set(id,{resolve,reject,timer});worker.postMessage({id,...payload});});}};
 }
 async function initializeWorkers(){
- if(typeof Worker==='undefined')return;
- const n=Math.min(4,Math.max(1,navigator.hardwareConcurrency||2));if(n<2)return;
+ if(workerStarting||pool.length)return;
+ if(typeof Worker==='undefined'){workerNote=' unsupported';return;}
+ workerStarting=true;const n=Math.min(4,Math.max(2,navigator.hardwareConcurrency||2));
  const slots=[];
  try{
   for(let i=0;i<n;i++)slots.push(workerSlot());
   await Promise.all(slots.map(async s=>{await s.run({font:'high',bytes:viewBytes});s.loaded.add('high');}));
-  pool=slots;dirty=true;
- }catch(e){slots.forEach(s=>s.worker.terminate());console.warn('Parallel rendering unavailable',e);}
+  pool=slots;workerNote="";dirty=true;
+ }catch(e){slots.forEach(s=>s.worker.terminate());workerNote=' unavailable: '+e.message;parallel=false;document.querySelector('#parallel').textContent='Render: single';dirty=true;console.warn('Parallel rendering unavailable',e);}finally{workerStarting=false;}
 }
 function serialRender(face,axis,w,h){
  axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,pixels:outline(face,0xe310+strip,TILE*h)}));
@@ -85,7 +86,7 @@ function nativeFrame(){
     const i=((h-1-y)*w+strip*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
    }
    ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;
-   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single');
+   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single'+workerNote);
   }catch(err){
    if(workers){parallel=false;pool.forEach(s=>s.worker.terminate());pool=[];document.querySelector('#parallel').textContent='Render: single';dirty=true;}
    else status.textContent='Native renderer rejected a glyph: '+err;
