@@ -48,6 +48,13 @@
 }
 #hud{text-align:center;color:#f0c48b;font-size:12px;font-weight:bold;margin:3px 0}
 @media(pointer:coarse) and (orientation:landscape){#hud{position:absolute;z-index:2;bottom:5px;left:50%;transform:translateX(-50%);background:#000a;padding:5px;white-space:nowrap;pointer-events:none;font-size:10px}}
+/* Landscape control gutters are reserved outside the game rectangle. */
+@media(pointer:coarse) and (orientation:landscape){
+ main{--control-gutter:max(clamp(78px,13vw,124px),calc(env(safe-area-inset-left,0px) + 78px),calc(env(safe-area-inset-right,0px) + 78px));--game-width:min(calc(100dvh * 4 / 3),calc(100vw - 2 * var(--control-gutter)))}
+ .screen{inset:50% auto auto 50%;transform:translate(-50%,-50%);width:var(--game-width);height:auto;aspect-ratio:4 / 3;max-height:100dvh}
+ .top-controls{left:max(5px,env(safe-area-inset-left));width:calc((100vw - var(--game-width)) / 2 - max(5px,env(safe-area-inset-left,0px)) - 8px);max-width:calc(var(--control-gutter) - max(5px,env(safe-area-inset-left,0px)) - 8px);gap:3px}
+ .top-controls button{width:100%;padding:4px 2px;min-height:30px;font-size:clamp(9px,2.8vh,12px);line-height:1.15;white-space:normal;overflow-wrap:anywhere}
+}
 </style></head><body><main>
 <header><span>DOOM / NATIVE FONT LAB</span><span class="badge">EARLY PROTOTYPE</span></header>
 <h1>DOOM in TrueType</h1>
