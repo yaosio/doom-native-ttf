@@ -333,3 +333,13 @@ option, not a claim of exact classic Doom difficulty rules.
 python tests/verify_combat_replay.py   # replay every recorded input, no planner
 python tests/replay_combat.py           # reproduce the input-search process
 ```
+
+## Milestone 11: authentic Freedoom sound effects
+
+Replaced the experimental synthesized effects with the BSD-licensed Freedoom
+`dspistol.wav` and `dsplpain.wav` effects. Their complete original 8-bit mono
+PCM values at 22,050 Hz are preserved exactly (linear conversion to signed
+outline units) in short native-font glyph blocks. The licensed WAVs, Git
+object hashes, attribution and reproducible compiler are included. No music
+or commercial Doom recordings are used. The browser still only transports
+the native outline samples to Web Audio.

@@ -23,9 +23,9 @@ let assistMode=0;
 const fresh=()=>{const p=schema.initial.slice();p[schema.state_fields.indexOf("assist")]=assistMode;return p;};
 let audioContext=null,soundEnabled=true,soundSamples={},soundBuffers={};
 const audioReady=(async()=>{try{
- const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=14'),fetch('audio-schema.json?v=14').then(r=>r.json())]);
+ const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=16'),fetch('audio-schema.json?v=16').then(r=>r.json())]);
  const a=ft.newFace(bytes);a.setPixelSize(16);
- for(const [name,e] of Object.entries(meta.effects)){const values=outline(a,e.char,e.samples);soundSamples[name]={samples:Float32Array.from(values,v=>v/meta.scale),rate:meta.sample_rate};}
+ for(const [name,e] of Object.entries(meta.effects)){const samples=new Float32Array(e.samples);let offset=0;for(const block of e.blocks){const values=outline(a,block.char,block.points);for(let i=0;i<block.samples;i++)samples[offset++]=values[i]/meta.scale;}if(offset!==e.samples)throw Error('Audio sample count');soundSamples[name]={samples,rate:meta.sample_rate};}
  }catch(e){console.warn('Native effects not loaded',e)}})();
 function enableAudio(){if(!soundEnabled)return;try{audioContext??=new (window.AudioContext||window.webkitAudioContext)();if(audioContext.state==='suspended')audioContext.resume().catch(()=>{});}catch{}}
 window.addEventListener('pointerdown',enableAudio,{passive:true});window.addEventListener('keydown',enableAudio);
