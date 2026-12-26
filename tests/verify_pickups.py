@@ -12,13 +12,13 @@ def tick(st):
  f.set_var_design_coords((*st[:3],0,0,0,0,0,*st[4:]))
  f.load_char(chr(0xe300),flags);return [y for _,y in f.glyph.outline.points][:len(st)]
 for i,t in enumerate(items):
- st=f0[:];st[:2]=[t.x,t.y];st[s['state_fields'].index('health')]=50
+ st=f0[:];st[:2]=[t.x,t.y];ei=s['state_fields'].index('enemy0');st[ei:ei+s['enemy_count']]=[0]*s['enemy_count'];st[s['state_fields'].index('health')]=50
  p=tick(st);q=tick(p);mask=1<<(i%12);j=s['state_fields'].index('pickup0')+i//12
  assert p[j]&mask and all(a==b for k,(a,b) in enumerate(zip(p,q)) if s["state_fields"][k]!="tick"),(i,t,p,q)
 print(len(items),'pickup coordinates correctly collect exactly once')
 v=freetype.Face(str(ROOT/'dist/doom-view.ttf'));v.set_pixel_sizes(16,16)
 def render(x,y,a,mask):
- v.set_var_design_coords((x,y,a,*([0]*s['doors']),*mask,0,*s["initial"][s["state_fields"].index("enemy0"):]))
+ v.set_var_design_coords((x,y,a,*([0]*s['doors']),*mask,0,0,*s["initial"][s["state_fields"].index("enemy0"):]))
  p=[]
  for i in range(16):
   v.load_char(chr(0xe310+i),flags);p.extend(q[1] for q in v.glyph.outline.points)

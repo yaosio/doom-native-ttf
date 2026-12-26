@@ -40,6 +40,9 @@ HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK=range(650,658)
 PICKBASE=660;PICKNEW=659
 FIRE,COOL,FLASH,TICK=41,42,43,44
 ENEMYBASE=700;FLOORBASE=760;FLOOR_R=775;FLOOR_L=776;SIDE_OLD=777;SIDE_NEW=778
+EXBASE,EYBASE,ESBASE,ALERTBASE=800,840,880,920
+PX,PY,PSEC,PBLOCK,AI_DX,AI_DY,AI_DEN,AI_DIST,AI_PHASE,AI_SELF,ACT_OLD,ACT_NEW=range(960,972)
+HURT,SHOT=972,973
 TARGETX,TARGETY,TARGETREG,TARGETDIST,VX,VY,VEYE,VHIT,VDEN,VNUM,VUN,VAX,VAY,VLX,VLY=range(45,60)
 def mx(a,b):return a+b+op('MAX')
 def mn(a,b):return a+b+op('MIN')
@@ -51,7 +54,8 @@ def compile(m,out):
  walk+= [(line,len(doors)+j) for line,j in floor_walk]
  items=pickups(m);blocks=(len(items)+11)//12;pickup_regs=list(range(PICKBASE,PICKBASE+blocks))
  stats=[HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK]
- monsters=enemies(m);monster_regs=list(range(ENEMYBASE,ENEMYBASE+len(monsters)));combat=[COOL,FLASH,TICK]
+ monsters=enemies(m);monster_regs=list(range(ENEMYBASE,ENEMYBASE+len(monsters)));combat=[COOL,FLASH,TICK,HURT,SHOT]
+ enemy_x=list(range(EXBASE,EXBASE+len(monsters)));enemy_y=list(range(EYBASE,EYBASE+len(monsters)));enemy_sec=list(range(ESBASE,ESBASE+len(monsters)));enemy_alert=list(range(ALERTBASE,ALERTBASE+len(monsters)));actor_regs=enemy_x+enemy_y+enemy_sec+enemy_alert
  xs,ys=zip(*m.vertices)
  minx=(min(xs)-64)//64*64;miny=(min(ys)-64)//64*64
  nx=(max(xs)-minx)//64+3;ny=(max(ys)-miny)//64+3
@@ -137,7 +141,7 @@ def compile(m,out):
  actionbase=leafbase+len(m.subsectors)
  secactionbase=actionbase+len(actions)
  pickbase=secactionbase+len(m.sectors)
- visbase=pickbase+len(m.sectors);VIS_SEG=visbase;VIS_QUERY=visbase+1;EYE_BASE=visbase+2
+ visbase=pickbase+len(m.sectors);VIS_SEG=visbase;VIS_QUERY=visbase+1;EYE_BASE=visbase+2;ACTOR_CHECK=EYE_BASE+len(m.sectors)
  def child(c):return leafbase+(c&32767) if c&32768 else nodebase+c
  for j,node in enumerate(m.nodes):
   x,y,dx,dy,*_,right,left=node
@@ -273,6 +277,16 @@ def compile(m,out):
   for val in (*u,v[0]-u[0],v[1]-u[1]):a+=imm(val)
   a+=push(VIS_SEG)+op('CALL')+op('EIF')
  f+=define(VIS_QUERY,a)
+ # The actor collision kernel is shared by player and enemies. A move
+ # already inside another actor's radius may escape, but cannot move closer.
+ a=[]
+ for i,t in enumerate(monsters):
+  a+=rd(AI_SELF)+push(i)+op('NEQ')+rd(ENEMYBASE+i)+push(0)+op('GT')+op('AND')+rd(BLOCKED)+op('NOT')+op('AND')+op('IF')
+  a+=put(C,sub(rd(NX),rd(EXBASE+i)))+put(E,sub(rd(NY),rd(EYBASE+i)))+put(ACT_NEW,add(prod(rd(C),rd(C)),prod(rd(E),rd(E))))
+  a+=rd(ACT_NEW)+push(32*32)+op('LT')+op('IF')
+  a+=put(C,sub(rd(X),rd(EXBASE+i)))+put(E,sub(rd(Y),rd(EYBASE+i)))+put(ACT_OLD,add(prod(rd(C),rd(C)),prod(rd(E),rd(E))))
+  a+=rd(ACT_NEW)+rd(ACT_OLD)+op('LT')+op('IF')+put(BLOCKED,push(1))+op('EIF')+op('EIF')+op('EIF')
+ f+=define(ACTOR_CHECK,a)
  prep=[]
  for i in range(256):
   for start,v in ((64,math.cos(i*math.tau/256)),(320,math.sin(i*math.tau/256))):
@@ -280,7 +294,7 @@ def compile(m,out):
  # Native movement: turn, transform forward and strafe through sine/cosine,
  # slide independently on X and Y, returning the new player state.
  a=['SVTCA[0]']+op('GETVARIATION')
- for reg in reversed(stats+pickup_regs+combat+monster_regs+floor_regs):a+=wr(reg)
+ for reg in reversed(stats+pickup_regs+combat+monster_regs+floor_regs+actor_regs):a+=wr(reg)
  for i in reversed(range(len(doors))):a+=wr(DOORBASE+i)
  for i in (WON,LASTUSE,KEYS,FIRE,USE,T,S,F,A,Y,X):a+=wr(i)
  a+=put(OLX,rd(X))+put(OLY,rd(Y))
@@ -306,16 +320,20 @@ def compile(m,out):
   a+=rd(reg)+push(0)+op('GT')+op('IF')+rd(reg)+push(d.delta)+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(d.speed)),push(d.delta)))+op('ELSE')
   if not d.stay:a+=rd(reg)+push(d.delta+WAIT)+op('LT')+op('IF')+put(reg,add(rd(reg),push(1)))+op('ELSE')+put(reg,push(-d.delta))+op('EIF')
   a+=op('EIF')+op('ELSE')+rd(reg)+push(0)+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(d.speed)),push(0)))+op('EIF')+op('EIF')
- a+=put(A,wrap(add(rd(A),mul(rd(T),push(5*64)))))
+ def analog(reg,step):
+  # +/-1 retains the original discrete input ABI for replay/keyboard.
+  # Other values encode 1/16 analog magnitude.
+  return rd(reg)+op('ABS')+push(1)+op('EQ')+op('IF')+mul(rd(reg),push(step*64))+op('ELSE')+mul(rd(reg),push(step*4))+op('EIF')
+ a+=put(A,wrap(add(rd(A),analog(T,5))))
  cos=add(rd(A),push(64))+op('RS');sin=add(rd(A),push(320))+op('RS')
- a+=put(FN,mul(rd(F),push(STEP*64)))+put(THRESH,mul(rd(S),push(STEP*64)))
+ a+=put(FN,analog(F,STEP))+put(THRESH,analog(S,STEP))
  a+=put(NX,add(rd(X),sub(mul(cos,rd(FN)),mul(sin,rd(THRESH)))))
  dd=add(mul(sin,rd(FN)),mul(cos,rd(THRESH)))
  a+=put(DOT,dd)+put(NY,rd(Y))
  # Preserve intended Y delta in a dedicated register above scratch range.
- a+=put(23,rd(DOT))+push(BLOCK_CHECK)+op('CALL')
+ a+=put(23,rd(DOT))+put(AI_SELF,push(-1))+push(BLOCK_CHECK)+op('CALL')+push(ACTOR_CHECK)+op('CALL')
  a+=rd(BLOCKED)+op('NOT')+op('IF')+put(X,rd(NX))+op('EIF')
- a+=put(24,rd(BLOCKED))+put(NX,rd(X))+put(NY,add(rd(Y),rd(23)))+push(BLOCK_CHECK)+op('CALL')
+ a+=put(24,rd(BLOCKED))+put(NX,rd(X))+put(NY,add(rd(Y),rd(23))) +push(BLOCK_CHECK)+op('CALL')+push(ACTOR_CHECK)+op('CALL')
  a+=rd(BLOCKED)+op('NOT')+op('IF')+put(Y,rd(NY))+op('EIF')
  a+=put(BLOCKED,rd(BLOCKED)+rd(24)+op('OR'))
  # Item collision, key ownership and inventory all update in the font.
@@ -337,26 +355,50 @@ def compile(m,out):
   a+=push(WALK_TEST)+op('CALL')
  # Pistol cadence, ammo and damage are native. Enemy positions currently
  # remain fixed; they retaliate periodically when line of sight is clear.
- a+=put(COOL,mx(sub(rd(COOL),push(1)),push(0)))+put(FLASH,mx(sub(rd(FLASH),push(1)),push(0)))
+ a+=put(COOL,mx(sub(rd(COOL),push(1)),push(0)))+put(FLASH,mx(sub(rd(FLASH),push(1)),push(0)))+put(HURT,mx(sub(rd(HURT),push(1)),push(0)))
  a+=put(TICK,add(rd(TICK),push(1)))+rd(TICK)+push(120)+op('GTEQ')+op('IF')+put(TICK,push(0))+op('EIF')
  a+=rd(FIRE)+push(0)+op('GT')+rd(COOL)+push(0)+op('EQ')+op('AND')+rd(BULLETS)+push(0)+op('GT')+op('AND')+rd(HEALTH)+push(0)+op('GT')+op('AND')+op('IF')
- a+=put(BULLETS,sub(rd(BULLETS),push(1)))+put(COOL,push(6))+put(FLASH,push(2))+put(TARGETREG,push(-1))+put(TARGETDIST,push(1400))
+ a+=put(BULLETS,sub(rd(BULLETS),push(1)))+put(COOL,push(6))+put(FLASH,push(4))+put(SHOT,add(rd(SHOT),push(1)))+rd(SHOT)+push(4096)+op('GTEQ')+op('IF')+put(SHOT,push(0))+op('EIF')+put(TARGETREG,push(-1))+put(TARGETDIST,push(1400))
  for i,t in enumerate(monsters):
   a+=rd(ENEMYBASE+i)+push(0)+op('GT')+op('IF')
-  a+=put(C,sub(imm(t.x),rd(X)))+put(E,sub(imm(t.y),rd(Y)))+put(DOT,add(mul(rd(C),cos),mul(rd(E),sin)))+put(CR,sub(mul(rd(E),cos),mul(rd(C),sin)))
+  a+=put(C,sub(rd(EXBASE+i),rd(X)))+put(E,sub(rd(EYBASE+i),rd(Y)))+put(DOT,add(mul(rd(C),cos),mul(rd(E),sin)))+put(CR,sub(mul(rd(E),cos),mul(rd(C),sin)))
   a+=rd(DOT)+push(0)+op('GT')+rd(DOT)+rd(TARGETDIST)+op('LT')+op('AND')+rd(CR)+op('ABS')+push(20)+op('LTEQ')+op('AND')+op('IF')
-  a+=put(TARGETREG,push(ENEMYBASE+i))+put(TARGETDIST,rd(DOT))+put(TARGETX,imm(t.x))+put(TARGETY,imm(t.y))+op('EIF')+op('EIF')
+  a+=put(TARGETREG,push(ENEMYBASE+i))+put(TARGETDIST,rd(DOT))+put(TARGETX,rd(EXBASE+i))+put(TARGETY,rd(EYBASE+i))+op('EIF')+op('EIF')
  a+=rd(TARGETREG)+push(0)+op('GTEQ')+op('IF')+push(VIS_QUERY)+op('CALL')+rd(VHIT)+op('NOT')+op('IF')+rd(TARGETREG)+op('DUP')+op('RS')+push(15)+op('SUB')+push(0)+op('MAX')+op('WS')+op('EIF')+op('EIF')+op('EIF')
  # Enemy attack, nearest live target within 400 units, once per 20 ticks.
  a+=sub(rd(TICK),mul(rd(TICK)+push(20)+op('DIV')+op('FLOOR'),push(20)))+push(0)+op('EQ')+rd(HEALTH)+push(0)+op('GT')+op('AND')+op('IF')
  a+=put(TARGETREG,push(-1))+put(TARGETDIST,imm(400*400))
  for i,t in enumerate(monsters):
   a+=rd(ENEMYBASE+i)+push(0)+op('GT')+op('IF')
-  a+=put(C,sub(imm(t.x),rd(X)))+put(E,sub(imm(t.y),rd(Y)))+put(DOT,add(prod(rd(C),rd(C)),prod(rd(E),rd(E))))
-  a+=rd(DOT)+rd(TARGETDIST)+op('LT')+op('IF')+put(TARGETREG,push(ENEMYBASE+i))+put(TARGETDIST,rd(DOT))+put(TARGETX,imm(t.x))+put(TARGETY,imm(t.y))+op('EIF')+op('EIF')
+  a+=put(C,sub(rd(EXBASE+i),rd(X)))+put(E,sub(rd(EYBASE+i),rd(Y)))+put(DOT,add(prod(rd(C),rd(C)),prod(rd(E),rd(E))))
+  a+=rd(DOT)+rd(TARGETDIST)+op('LT')+op('IF')+put(TARGETREG,push(ENEMYBASE+i))+put(TARGETDIST,rd(DOT))+put(TARGETX,rd(EXBASE+i))+put(TARGETY,rd(EYBASE+i))+op('EIF')+op('EIF')
  a+=rd(TARGETREG)+push(0)+op('GTEQ')+op('IF')+push(VIS_QUERY)+op('CALL')+rd(VHIT)+op('NOT')+op('IF')
- a+=rd(ARMOR)+push(0)+op('GT')+op('IF')+put(ARMOR,mx(sub(rd(ARMOR),push(2)),push(0)))+put(HEALTH,mx(sub(rd(HEALTH),push(4)),push(0)))+op('ELSE')+put(HEALTH,mx(sub(rd(HEALTH),push(6)),push(0)))+op('EIF')+op('EIF')+op('EIF')+op('EIF')
- output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)),*stats,*pickup_regs,*combat,*monster_regs,*floor_regs)
+ a+=put(HURT,push(5))+rd(ARMOR)+push(0)+op('GT')+op('IF')+put(ARMOR,mx(sub(rd(ARMOR),push(2)),push(0)))+put(HEALTH,mx(sub(rd(HEALTH),push(4)),push(0)))+op('ELSE')+put(HEALTH,mx(sub(rd(HEALTH),push(6)),push(0)))+op('EIF')+op('EIF')+op('EIF')+op('EIF')
+ # Native pursuit, staggered over four ticks. Each enemy activates when
+ # the player is visible nearby, then steps and slides through the same
+ # world collision kernel; no host-side actor motion or AI.
+ a+=put(PX,rd(X))+put(PY,rd(Y))+put(PSEC,rd(CURSEC))+put(PBLOCK,rd(BLOCKED))
+ a+=put(AI_PHASE,sub(rd(TICK),mul(rd(TICK)+push(4)+op('DIV')+op('FLOOR'),push(4))))
+ for i,t in enumerate(monsters):
+  a+=rd(AI_PHASE)+push(i%4)+op('EQ')+rd(ENEMYBASE+i)+push(0)+op('GT')+op('AND')+rd(HEALTH)+push(0)+op('GT')+op('AND')+op('IF')
+  a+=put(AI_DX,sub(rd(PX),rd(EXBASE+i)))+put(AI_DY,sub(rd(PY),rd(EYBASE+i)))+put(AI_DIST,add(prod(rd(AI_DX),rd(AI_DX)),prod(rd(AI_DY),rd(AI_DY))))
+  # Seeing the player activates the monster; firing nearby also wakes it.
+  a+=rd(ALERTBASE+i)+op('NOT')+rd(AI_DIST)+imm(500*500)+op('LT')+op('AND')+op('IF')
+  a+=put(TARGETX,rd(EXBASE+i))+put(TARGETY,rd(EYBASE+i))+push(VIS_QUERY)+op('CALL')+rd(VHIT)+op('NOT')+rd(FIRE)+op('OR')+op('IF')+put(ALERTBASE+i,push(1))+op('EIF')+op('EIF')
+  a+=rd(ALERTBASE+i)+rd(AI_DIST)+imm(700*700)+op('LT')+op('AND')+rd(AI_DIST)+push(42*42)+op('GT')+op('AND')+op('IF')
+  a+=put(X,rd(EXBASE+i))+put(Y,rd(EYBASE+i))+put(AI_SELF,push(i))
+  a+=put(AI_DEN,mx(mx(rd(AI_DX)+op('ABS'),rd(AI_DY)+op('ABS')),push(1)))
+  speed=12 if t.type==3002 else 9
+  def step(reg):return prod(rd(reg),push(speed))+mul(rd(AI_DEN),push(4096))+op('DIV')
+  a+=put(NX,add(rd(X),step(AI_DX)))+put(NY,rd(Y))+push(BLOCK_CHECK)+op('CALL')+push(ACTOR_CHECK)+op('CALL')
+  # Do not step inside the player's own collision circle.
+  a+=put(C,sub(rd(NX),rd(PX)))+put(E,sub(rd(NY),rd(PY)))+add(prod(rd(C),rd(C)),prod(rd(E),rd(E)))+push(32*32)+op('LT')+rd(BLOCKED)+op('OR')+op('NOT')+op('IF')+put(X,rd(NX))+op('EIF')
+  a+=put(NX,rd(X))+put(NY,add(rd(Y),step(AI_DY)))+push(BLOCK_CHECK)+op('CALL')+push(ACTOR_CHECK)+op('CALL')
+  a+=put(C,sub(rd(NX),rd(PX)))+put(E,sub(rd(NY),rd(PY)))+add(prod(rd(C),rd(C)),prod(rd(E),rd(E)))+push(32*32)+op('LT')+rd(BLOCKED)+op('OR')+op('NOT')+op('IF')+put(Y,rd(NY))+op('EIF')
+  a+=put(EXBASE+i,rd(X))+put(EYBASE+i,rd(Y))+push(nodebase+len(m.nodes)-1)+op('CALL')+put(ESBASE+i,rd(CURSEC))
+  a+=put(X,rd(PX))+put(Y,rd(PY))+put(CURSEC,rd(PSEC))+op('EIF')+op('EIF')
+ a+=put(BLOCKED,rd(PBLOCK))
+ output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)),*stats,*pickup_regs,*combat,*monster_regs,*floor_regs,*actor_regs)
  for point,reg in enumerate(output):a+=push(point)+rd(reg)+op('SCFS')
  size=((len(output)+3)//4)*4
  p=TTGlyphPen(None)
@@ -368,14 +410,14 @@ def compile(m,out):
  fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT State Probe','styleName':'Regular'})
  fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('FIRE','Fire input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'S{i:03d}',f'Stat {i}') for i in range(len(stats))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(blocks)]+[(f'C{i:03d}',f'Combat {i}') for i in range(3)]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monsters))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]],instances=[])
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('FIRE','Fire input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'S{i:03d}',f'Stat {i}') for i in range(len(stats))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(blocks)]+[(f'C{i:03d}',f'Combat {i}') for i in range(5)]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monsters))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]+[(f'X{i:03d}',f'Enemy x {i}') for i in range(len(monsters))]+[(f'Y{i:03d}',f'Enemy y {i}') for i in range(len(monsters))]+[(f'Q{i:03d}',f'Enemy sector {i}') for i in range(len(monsters))]+[(f'A{i:03d}',f'Enemy awake {i}') for i in range(len(monsters))]],instances=[])
  fb.setupGvar({})
  for tag,asm in [('fpgm',f),('prep',prep)]:
   table=newTable(tag);table.program=program(asm);fb.font[tag]=table
- fb.font['maxp'].maxStackElements=max(128,10+len(doors)+len(stats)+blocks);fb.font['maxp'].maxStorage=779;fb.font['maxp'].maxFunctionDefs=EYE_BASE+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=20000
+ fb.font['maxp'].maxStackElements=256;fb.font['maxp'].maxStorage=992;fb.font['maxp'].maxFunctionDefs=ACTOR_CHECK+1;fb.font['maxp'].maxSizeOfInstructions=60000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
  fb.save(out)
- Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]+['health','armor','bullets','shells','rockets','cells','weapons','backpack']+[f'pickup{i}' for i in range(blocks)]+['cooldown','flash','tick']+[f'enemy{i}' for i in range(len(monsters))]+[f'floor{i}' for i in range(len(floors))],'initial':list(m.start()[:2])+[round(m.start()[2]*256/360)%256]+[0,0,0,0]+[0]*len(doors)+[100,0,50,0,0,0,3,0]+[0]*blocks+[0,0,0]+[{3001:60,3002:150,3004:20,9:30}.get(t.type,40) for t in monsters]+[0]*len(floors), 'floor_count':len(floors), 'enemy_count':len(monsters), 'pickup_count':len(items), 'pickup_blocks':blocks},separators=(',',':')))
+ Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]+['health','armor','bullets','shells','rockets','cells','weapons','backpack']+[f'pickup{i}' for i in range(blocks)]+['cooldown','flash','tick','hurt','shot']+[f'enemy{i}' for i in range(len(monsters))]+[f'floor{i}' for i in range(len(floors))]+[f'ex{i}' for i in range(len(monsters))]+[f'ey{i}' for i in range(len(monsters))]+[f'es{i}' for i in range(len(monsters))]+[f'alert{i}' for i in range(len(monsters))],'initial':list(m.start()[:2])+[round(m.start()[2]*256/360)%256]+[0,0,0,0]+[0]*len(doors)+[100,0,50,0,0,0,3,0]+[0]*blocks+[0,0,0,0,0]+[{3001:60,3002:150,3004:20,9:30}.get(t.type,40) for t in monsters]+[0]*len(floors)+[t.x for t in monsters]+[t.y for t in monsters]+[t.sector for t in monsters]+[0]*len(monsters), 'floor_count':len(floors), 'enemy_count':len(monsters), 'pickup_count':len(items), 'pickup_blocks':blocks},separators=(',',':')))
  print(f'{out}: {Path(out).stat().st_size} bytes; {len(walls)} blocking segments, {len(cells)} cells, {len(defs)} unique cell lists')
 if __name__=='__main__':
  compile(load(sys.argv[1]),sys.argv[2])

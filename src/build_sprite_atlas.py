@@ -10,7 +10,7 @@ SPRITES={5:'bkeya0',2014:'bon1a0',2015:'bon2a0',2008:'shela0',2012:'media0',2011
 def build():
  art=json.loads((ROOT/'assets/atlas.json').read_text());pal=bytes(c for rgb in art['palette'] for c in rgb);pimg=Image.new('P',(1,1));pimg.putpalette(pal);meta={};data=[]
  with zipfile.ZipFile(ROOT/'assets/freedoom-sprites-source.zip') as z:
-  for name in sorted(set(SPRITES.values())|{'pisga0','pisgb0'}):
+  for name in sorted(set(SPRITES.values())|{'pisga0','pisgb0','pisfa0'}):
    im=Image.open(BytesIO(z.read('sprites/'+name+'.png'))).convert('RGBA');w,h=im.size
    resized=im.resize((32,32),Image.Resampling.NEAREST);colors=resized.convert('RGB').quantize(palette=pimg,dither=Image.Dither.NONE)
    meta[name]=[len(data),w,h];data.extend(v if a>=128 else 256 for v,a in zip(colors.tobytes(),resized.getchannel('A').tobytes()))

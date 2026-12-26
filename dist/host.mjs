@@ -1,11 +1,12 @@
 // Only input, state transport, clock, and palette bitmap transport.
 // The fonts perform every game-state update and pixel computation.
 import initFreeType from './vendor/freetype/index.mjs';
+import {nativeStrip} from './strip-reader.mjs?v=14';
 const status=document.querySelector('#status'),canvas=document.querySelector('#view'),ctx=canvas.getContext('2d');
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=13'),getBytes('doom-view.ttf?v=13'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=13').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=14'),getBytes('doom-view.ttf?v=14'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=14').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
 function axes(font,values){
@@ -19,6 +20,28 @@ function outline(font,ch,n){
  return Int32Array.from({length:n},(_,i)=>m.getValue(p+i*8+4,'i32'));
 }
 const fresh=()=>schema.initial.slice();
+let audioContext=null,soundEnabled=true,soundSamples={},soundBuffers={};
+const audioReady=(async()=>{try{
+ const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=14'),fetch('audio-schema.json?v=14').then(r=>r.json())]);
+ const a=ft.newFace(bytes);a.setPixelSize(16);
+ for(const [name,e] of Object.entries(meta.effects)){const values=outline(a,e.char,e.samples);soundSamples[name]={samples:Float32Array.from(values,v=>v/meta.scale),rate:meta.sample_rate};}
+ }catch(e){console.warn('Native effects not loaded',e)}})();
+function enableAudio(){if(!soundEnabled)return;try{audioContext??=new (window.AudioContext||window.webkitAudioContext)();if(audioContext.state==='suspended')audioContext.resume().catch(()=>{});}catch{}}
+window.addEventListener('pointerdown',enableAudio,{passive:true});window.addEventListener('keydown',enableAudio);
+document.querySelector('#sound').addEventListener('click',e=>{soundEnabled=!soundEnabled;e.target.textContent=soundEnabled?'Sound: on':'Sound: off';if(soundEnabled)enableAudio();});
+function playEffect(name){if(!soundEnabled||!audioContext||!soundSamples[name]||audioContext.state!=='running')return;
+ const a=soundSamples[name];if(!soundBuffers[name]){const buffer=audioContext.createBuffer(1,a.samples.length,a.rate);buffer.copyToChannel(a.samples,0);soundBuffers[name]=buffer;}
+ const source=audioContext.createBufferSource(),gain=audioContext.createGain();source.buffer=soundBuffers[name];gain.gain.value=.38;source.connect(gain).connect(audioContext.destination);source.start();
+}
+const idx=name=>schema.state_fields.indexOf(name);
+let lastHud='';
+function updateHUD(p){
+ const h=p[idx('health')],txt='HEALTH '+h+'%  •  ARMOR '+p[idx('armor')]+'%  •  AMMO '+p[idx('bullets')]+'  •  KEYS '+p[4];
+ if(lastHud!==txt){document.querySelector('#hud').textContent=txt;lastHud=txt;}
+ const overlay=document.querySelector('#end-overlay');overlay.hidden=!(h<=0||p[6]);
+ if(!overlay.hidden)document.querySelector('#end-title').textContent=p[6]?'LEVEL COMPLETE':'YOU DIED';
+}
+
 let state=fresh(),keys=new Set(),sticks={left:[0,0],right:[0,0]},last='',dirty=true,blocked=0,frameMs=0,tickMs=0;
 for(const ev of ['keydown','keyup'])window.addEventListener(ev,e=>{const k=e.code;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE','Space'].includes(k)){e.preventDefault();if(ev==='keydown'){keys.add(k);if(k==='KeyE'&&!e.repeat)usePending=true;if(k==='Space'&&!e.repeat)firePending=true;}else keys.delete(k);}});
 let usePending=false,usePointers=new Set(),firePending=false,firePointers=new Set();
@@ -35,18 +58,18 @@ function stick(id,name){
  for(const type of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(type,up);
 }
 stick('#left-stick','left');stick('#right-stick','right');
-const dead=v=>v>.27?1:v<-.27?-1:0;
+const dead=v=>Math.abs(v)<.13?0:Math.sign(v)*Math.max(2,Math.round(16*Math.pow((Math.abs(v)-.13)/.87,1.5)));
 function input(){
- const k=(...v)=>v.some(x=>keys.has(x))?1:0;
- return [Math.max(-1,Math.min(1,k('KeyW','ArrowUp')-k('KeyS','ArrowDown')-dead(sticks.left[1]))),
- Math.max(-1,Math.min(1,k('KeyD')-k('KeyA')+dead(sticks.left[0]))),
- Math.max(-1,Math.min(1,k('ArrowRight')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
+ const k=(...v)=>v.some(x=>keys.has(x))?16:0;
+ return [Math.max(-16,Math.min(16,k('KeyW','ArrowUp')-k('KeyS','ArrowDown')-dead(sticks.left[1]))),
+ Math.max(-16,Math.min(16,k('KeyD')-k('KeyA')+dead(sticks.left[0]))),
+ Math.max(-16,Math.min(16,k('ArrowRight')-k('ArrowLeft','KeyQ')+dead(sticks.right[0])))];
 }
-function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));state=p;blocked=p[3];tickMs=performance.now()-begin;}
+function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));if(p[idx('shot')]!==state[idx('shot')])playEffect('shot');if(p[idx('hurt')]>state[idx('hurt')])playEffect('hurt');state=p;updateHUD(p);blocked=p[3];tickMs=performance.now()-begin;}
 // Run independent native-font glyphs concurrently, never game logic.
 let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=13',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=14',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -64,7 +87,7 @@ async function initializeWorkers(){
  }catch(e){slots.forEach(s=>s.worker.terminate());workerNote=' unavailable: '+e.message;parallel=false;document.querySelector('#parallel').textContent='Render: single';dirty=true;console.warn('Parallel rendering unavailable',e);}finally{workerStarting=false;}
 }
 function serialRender(face,axis,w,h){
- axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,pixels:outline(face,0xe310+strip,TILE*h)}));
+ axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,...nativeStrip((ch,n)=>outline(face,ch,n),strip,TILE,h)}));
 }
 async function parallelRender(axis,w,h){
  const font=w===128?'high':'fast',bytes=w===128?viewBytes:fastBytes,cols=w/TILE,n=Math.min(pool.length,cols);
@@ -76,7 +99,7 @@ async function parallelRender(axis,w,h){
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
- const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[schema.state_fields.indexOf('flash')],...snapshot.slice(schema.state_fields.indexOf('enemy0'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(schema.state_fields.indexOf('enemy0'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
  (async()=>{
   try{
    const chunks=workers?await parallelRender(axis,w,h):serialRender(face,axis,w,h);
@@ -87,8 +110,8 @@ function nativeFrame(){
     const i=((h-1-y)*w+strip*TILE+x)*4;bitmap.data[i]=rgb[0];bitmap.data[i+1]=rgb[1];bitmap.data[i+2]=rgb[2];bitmap.data[i+3]=255;
    }
    ctx.putImageData(bitmap,0,0);frameMs=performance.now()-begin;
-   const i=7+schema.doors;document.querySelector('#hud').textContent='HEALTH '+snapshot[i]+'%  •  ARMOR '+snapshot[i+1]+'%  •  AMMO '+snapshot[i+2]+'  •  KEYS '+snapshot[4];
-   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+(snapshot[7+schema.doors]<=0?' • GAME OVER':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single'+workerNote);
+   updateHUD(state);
+   status.textContent='Native FreeType '+ft.version().join('.')+' • state '+snapshot.slice(0,3).join(', ')+' • '+frameMs.toFixed(1)+'ms view / '+tickMs.toFixed(1)+'ms tick'+(snapshot[3]?' • wall blocked':'')+(snapshot[6]?' • EXIT REACHED':'')+(snapshot[7+schema.doors]<=0?' • GAME OVER':'')+' • '+w+'×'+h+' • '+(workers?workers+' workers':'single'+workerNote)+(chunks.some(c=>c.fallback)?' • narrow glyph recovery':'');
   }catch(err){
    if(workers){parallel=false;pool.forEach(s=>s.worker.terminate());pool=[];document.querySelector('#parallel').textContent='Render: single';dirty=true;}
    else status.textContent='Native renderer rejected a glyph: '+err;
@@ -98,7 +121,9 @@ function nativeFrame(){
 }
 document.querySelector('#parallel').addEventListener('click',e=>{parallel=!parallel;if(parallel&&!pool.length){initializeWorkers();}generation++;dirty=true;e.target.textContent=parallel?'Render: parallel':'Render: single';});
 initializeWorkers();
-document.querySelector('#reset').addEventListener('click',()=>{state=fresh();generation++;dirty=true;});
+updateHUD(state);
+function restart(){state=fresh();generation++;dirty=true;updateHUD(state);keys.clear();firePending=false;usePending=false;}
+document.querySelector('#reset').addEventListener('click',restart);document.querySelector('#restart-end').addEventListener('click',restart);
 document.querySelector('#landscape').addEventListener('click',async()=>{
  try{
   if(!document.fullscreenElement && document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen({navigationUI:'hide'});
@@ -109,7 +134,7 @@ document.querySelector('#landscape').addEventListener('click',async()=>{
 let fastView=null,highView=view,qualityBusy=false;
 document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
- try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=13');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
+ try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=14');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
  else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;generation++;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();

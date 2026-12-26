@@ -1,1 +1,1 @@
-{"width": 96, "height": 72, "tile": 8, "door_count": 15, "depth_scale": 4}
+{"default": [128, 96], "fast": [96, 72], "tile": 8, "alternate_tiles": [4, 2], "depth_scale": 4, "doors": 15, "pickup_blocks": 7, "enemy_count": 29, "floor_count": 5, "analog_steps": 16}

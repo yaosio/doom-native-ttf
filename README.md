@@ -277,3 +277,42 @@ python tests/verify_boundary_rays.py
 python tests/verify_lifts.py
 python tests/verify_route_structure.py
 ```
+
+## Milestone 9: pursuers, analog controls, visible effects and sound
+
+All 29 medium-skill creatures have actual native position, health, current
+sector and awareness state. Their staggered pursuit uses native line of sight,
+world collision and actor collision, and sprites are discovered using native
+runtime per-sector enemy buckets. They can move, retaliate, and leave corpses.
+This is a basic pursuit AI, not a faithful reproduction of every Doom monster
+state machine.
+
+The thumbsticks now deliver sixteen analog levels with a gentle curve near
+center. Native motion tests produced 2, 3, 6, 9 and 12 world units for increasing
+stick deflection. Native damage applies a red palette tint to every output
+pixel; the real licensed Freedoom muzzle sprite is drawn fullbright at the
+barrel for four ticks. The state font produces explicit shot and hurt events.
+A separate font encodes two original procedural, non-musical effects (2,400
+and 2,880 exact PCM samples), which the host sends to Web Audio. Health reaching
+zero shows an unmistakable YOU DIED / Restart overlay; the actual player
+movement stops in the state font. The landscape menu is confined to a safe
+side gutter rather than covering the view.
+
+An 800-view stress test around the lift and its destination returned no native
+glyph errors in the preceding build. To make complex views more robust, the
+new renderer has identical 8-, 4- and 2-column glyph variants. The host normally
+loads eight columns and retries smaller native glyphs only on interpreter
+failure; it never computes or approximates their artwork. All 12,288 pixels
+matched exactly even with damage and muzzle effects active.
+
+An isolated navigation replay of 1,275 ordinary native inputs goes from spawn
+through the central lift, the pillar-lowering switch, the blue key and exit.
+Enemies are deliberately disabled for that test. Full combat traversal remains
+to be audited separately.
+
+```sh
+python src/native_audio.py dist/doom-audio.ttf
+python tests/verify_audio.py
+python tests/verify_analog_ai.py
+python tests/replay_route.py
+```

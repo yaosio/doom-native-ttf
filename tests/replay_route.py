@@ -120,7 +120,7 @@ assert st[i]==0 and sector_at(m,*st[:2])==103
 approach(753);face_and_use(753)
 for j in (0,3,4):assert st[fields.index("floor"+str(j))]>0,(j,st[:3],st[-5:])
 for _ in range(140):tick()
-print("lowered pillar gate",st[-5:],flush=True)
+print("lowered pillar gate",[st[fields.index('floor'+str(j))] for j in range(s['floor_count'])],flush=True)
 # Route to the next door requires the raised platform.
 door(698,345)
 key=next(t for t in pickups(m) if t.type==5)
