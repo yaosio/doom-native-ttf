@@ -5,7 +5,7 @@ const status=document.querySelector('#status'),canvas=document.querySelector('#v
 const W=96,H=72,TILE=16;
 const ft=await initFreeType(),m=ft.module;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
-const [stateBytes,viewBytes,palette]=await Promise.all([getBytes('doom-state.ttf'),getBytes('doom-view.ttf'),fetch('palette.json').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette]=await Promise.all([getBytes('doom-state.ttf'),getBytes('doom-view.ttf?v=5'),fetch('palette.json').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes),view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc(6*4);
 function axes(font,values){

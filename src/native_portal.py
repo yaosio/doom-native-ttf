@@ -1,0 +1,221 @@
+"""Native TrueType sector-portal renderer on actual Doom linedefs.
+
+A ray walks sector adjacency in depth order: it only tests boundaries of its
+current sector, clips the visible vertical window as it crosses height-changing
+portals, and textures floors, ceilings, lower/upper and solid wall spans.
+Every indexed output pixel is computed in the font VM.
+"""
+from pathlib import Path
+import json,math,sys
+from array import array
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import newTable
+from native_state import op,push,imm,rd,wr,put,add,sub,mul,prod,program,define
+from wad import load
+W,H,TILE=96,72,16
+FAR=4096;MAX_PORTALS=32
+# state registers
+X,Y,A,C,S,SEC0,EYE,COL,STARTCOL,DX,DY,OFF=range(12)
+SEC,SF,SC,FFLAT,CFLAT,LIGHT,CL,CH,LAST,BEST,HIT,HITLINE,U,COUNT=range(12,26)
+AX,AY,LX,LY,LEN,DESC,DEN,NUM,UN,TEMP=range(26,36)
+NEXT,NF,NC,OX,OY,MB,MW,MH,UB,UW,UH,LB,LW,LH=range(36,50)
+TB,TW,TH,MODE,LO,HI,ROW,PIX,SHADE,TY,FLDIST,TMP2,PF,PC=range(50,64)
+COS,SIN,OFFSETS=64,320,576
+# Non-overlapping scratch registers; start at 700 after trig.
+TS,CURX,CURY,RX,RY,MOD,ATX,ATY,TV=range(700,709)
+SAVED_FIRST,TESTONLY,OVERFLOW,TF,TC,LASTLINE=709,710,711,712,713,714
+PIXBUF=720
+WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
+FILL_BASE=8
+BND_BASE=15
+def div(a,b):return a+b+op('DIV')
+def mn(a,b):return a+b+op('MIN')
+def mx(a,b):return a+b+op('MAX')
+def clamp(a,lo,hi):return mn(mx(a,push(lo)),push(hi))
+def cross(a,b,c,d):return sub(prod(a,d),prod(b,c))
+def call(n):return push(n)+op('CALL')
+def assign(reg,a):return put(reg,a)
+def compile(m,out,width=W,height=H):
+ root=Path(__file__).resolve().parents[1];art=json.loads((root/'assets/atlas.json').read_text())
+ atlas=(root/'assets/atlas.bin').read_bytes();meta=art['textures'];shadebase=art['shade_base'];fallback=next(iter(meta.values()))
+ def tex(n):return meta.get(n,meta.get('STONE',fallback))
+ exits=[[] for _ in m.sectors];bound=[]
+ for i,l in enumerate(m.lines):
+  right,left=m.line_sectors(l)
+  if right==left:continue
+  for current,other,side,rev in ((right,left,l.right,False),(left,right,l.left,True)):
+   if current is None or side==65535:continue
+   a,b=m.vertices[l.a],m.vertices[l.b]
+   if rev:a,b=b,a
+   dx,dy=b[0]-a[0],b[1]-a[1]
+   if not(dx or dy):continue
+   ox,oy,upper,lower,mid,_=m.sides[side]
+   # A closed door is usually encoded as a two-sided line with an upper texture.
+   mids=mid if mid!='-' else upper if upper!='-' else lower
+   upp=upper if upper!='-' else mids;low=lower if lower!='-' else mids
+   n=-1 if other is None else other
+   nf,nc=(0,0) if n<0 else (m.sectors[n].floor,m.sectors[n].ceiling)
+   desc=(i,n,nf,nc,ox,oy,*tex(mids),*tex(upp),*tex(low))
+   j=len(bound);bound.append(desc);exits[current].append((*a,dx,dy,round(math.hypot(dx,dy)),BND_BASE+j))
+ EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes)
+ focal=round(width*.65)
+ # Only outgoing lines of the current sector are tested. Their orientations
+ # are normalized with the current sector on the right. den<0 means exit.
+ a=[]
+ for i in (DESC,LEN,LY,LX,AY,AX):a+=wr(i)
+ a+=put(DEN,cross(rd(DX),rd(DY),rd(LX),rd(LY)))
+ a+=rd(DEN)+push(0)+op('LT')+op('IF')
+ a+=put(DEN,rd(DEN)+op('NEG'))
+ a+=put(NUM,cross(sub(rd(AX),rd(X)),sub(rd(AY),rd(Y)),rd(LX),rd(LY))+op('NEG'))
+ a+=put(UN,cross(sub(rd(AX),rd(X)),sub(rd(AY),rd(Y)),rd(DX),rd(DY))+op('NEG'))
+ a+=rd(NUM)+push(0)+op('GT')+rd(UN)+push(0)+op('GTEQ')+op('AND')+rd(UN)+rd(DEN)+op('LTEQ')+op('AND')+op('IF')
+ a+=put(TEMP,div(rd(NUM),rd(DEN)))
+ a+=rd(TEMP)+rd(LAST)+op('GT')+rd(TEMP)+push(2)+op('GTEQ')+op('AND')+rd(TEMP)+rd(BEST)+op('LT')+op('AND')+op('IF')
+ a+=put(BEST,rd(TEMP))+put(HIT,rd(DESC))+put(U,mul(div(rd(UN),rd(DEN)),rd(LEN)))
+ a+=op('EIF')+op('EIF')+op('EIF')
+ f=define(WALL,a)
+ # Descriptor IDs are loaded only for the winning intersection, not every line.
+ for j,d in enumerate(bound):
+  code=[]
+  for reg,v in zip((HITLINE,NEXT,NF,NC,OX,OY,MB,MW,MH,UB,UW,UH,LB,LW,LH),d):code+=put(reg,imm(v))
+  f+=define(BND_BASE+j,code)
+ for j,lines in enumerate(exits):
+  code=[]
+  for l in lines:
+   for val in l:code+=imm(val)
+   code+=call(WALL)
+  f+=define(EXIT_BASE+j,code)
+ for j,sec in enumerate(m.sectors):
+  code=put(SF,imm(sec.floor))+put(SC,imm(sec.ceiling))
+  code+=put(FFLAT,imm(tex('FLAT:'+sec.floor_tex)[0]))+put(CFLAT,imm(tex('FLAT:'+sec.ceiling_tex)[0]))
+  code+=put(LIGHT,push(max(1,min(7,round(sec.light/32)+1))))
+  f+=define(INFO_BASE+j,code)
+ # Native BSP start sector.
+ def child(n):return LEAF_BASE+(n&32767) if n&32768 else NODE_BASE+n
+ for j,node in enumerate(m.nodes):
+  x,y,dx,dy,*_,right,left=node
+  code=cross(imm(dx),imm(dy),sub(rd(X),imm(x)),sub(rd(Y),imm(y)))+push(0)+op('GT')+op('IF')+call(child(left))+op('ELSE')+call(child(right))+op('EIF')
+  f+=define(NODE_BASE+j,code)
+ for j,(n,first) in enumerate(m.subsectors):
+  seg=m.segs[first];l=m.lines[seg[3]];side=l.left if seg[4] else l.right
+  if side==65535:side=l.right if l.right!=65535 else l.left
+  f+=define(LEAF_BASE+j,put(SEC0,push(m.sides[side][-1])))
+ f+=define(QUERY,put(BEST,push(FAR))+put(HIT,push(-1))+add(rd(SEC),push(EXIT_BASE))+op('CALL')+rd(HIT)+push(0)+op('GTEQ')+op('IF')+rd(HIT)+op('CALL')+op('EIF'))
+ # Native atlas sampler: 32x32 tile, repeat period in world units, CVT texels.
+ # Inputs texture offset, world X,Y, wrap width,height. Result is shaded index.
+ a=wr(RY)+wr(RX)+wr(CURY)+wr(CURX)+wr(TS)
+ def tiled(reg,period):
+  v=rd(reg);p=rd(period)
+  code=put(MOD,sub(v,mul(div(v,p)+op('FLOOR'),p)))
+  code+=rd(MOD)+push(0)+op('LT')+op('IF')+put(MOD,add(rd(MOD),p))+op('EIF')
+  code+=rd(MOD)+p+op('GTEQ')+op('IF')+put(MOD,sub(rd(MOD),p))+op('EIF')
+  return code+clamp(mul(div(prod(rd(MOD),push(32)),p)+op('FLOOR'),push(1)),0,31)
+ a+=put(ATX,tiled(CURX,RX))+put(ATY,tiled(CURY,RY))
+ a+=put(TV,add(add(rd(TS),mul(rd(ATY),push(32*64))),rd(ATX))+op('RCVT'))
+ a+=add(add(imm(shadebase),mul(rd(SHADE),push(256*64))),rd(TV))+op('RCVT')
+ f+=define(TEX,a)
+ def flat_sample(sec,texreg,sign):
+  d=sub(rd(EYE),rd(sec)) if sign<0 else sub(rd(sec),rd(EYE))
+  denom=sub(push(height//2),rd(ROW)) if sign<0 else sub(rd(ROW),push(height//2))
+  aa=put(FLDIST,clamp(div(prod(d,push(focal)),mul(mx(denom,push(1)),push(4096))),1,FAR))
+  aa+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(FLDIST),push(384))+op('FLOOR'),push(1))),1,7))
+  aa+=put(PIX,rd(texreg)+add(rd(X),mul(rd(DX),rd(FLDIST)))+add(rd(Y),mul(rd(DY),rd(FLDIST)))+push(64,64,TEX)+op('CALL'))
+  return aa
+ a=rd(MODE)+push(0)+op('EQ')+op('IF')+flat_sample(SF,FFLAT,-1)
+ a+=op('ELSE')+rd(MODE)+push(1)+op('EQ')+op('IF')+flat_sample(SC,CFLAT,1)+op('ELSE')
+ a+=put(TY,add(rd(EYE),div(prod(sub(rd(ROW),push(height//2)),rd(BEST)),push(focal*64))))
+ a+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(BEST),push(384))+op('FLOOR'),push(1))),1,7))
+ a+=put(PIX,rd(TB)+add(rd(U),rd(OX))+add(sub(rd(SC),rd(TY)),rd(OY))+rd(TW)+rd(TH)+call(TEX))
+ a+=op('EIF')+op('EIF')
+ a+=add(push(PIXBUF),rd(ROW))+rd(PIX)+op('WS')+put(ROW,add(rd(ROW),push(1)))
+ f+=define(FILLPIX,a)
+ # Mode, lo, hi. Native loops draw only newly discovered visible spans.
+ a=wr(HI)+wr(LO)+wr(MODE)
+ a+=rd(TESTONLY)+op('NOT')+rd(LO)+rd(HI)+op('LT')+op('AND')+op('IF')
+ a+=put(ROW,rd(LO))+put(715,sub(rd(HI),rd(LO)))
+ for k in reversed(range(7)):
+  n=1<<k;a+=rd(715)+push(n)+op('GTEQ')+op('IF')+call(FILL_BASE+k)+put(715,sub(rd(715),push(n)))+op('EIF')
+ a+=op('EIF')
+ f+=define(FILLRANGE,a)
+ f+=define(FILL_BASE,call(FILLPIX))
+ for k in range(1,7):f+=define(FILL_BASE+k,call(FILL_BASE+k-1)*2)
+ def fill(mode,lo,hi):return push(mode)+lo+hi+call(FILLRANGE)
+ def texture(which):
+  return sum((put(t,rd(s)) for t,s in zip((TB,TW,TH),which)),[])
+ project=lambda z:clamp(add(push(height//2),div(prod(sub(rd(z),rd(EYE)),push(focal)),mul(rd(BEST),push(4096)))),0,height)
+ # Render front to back until the entire vertical window is occluded. Solid
+ # surfaces terminate a ray; upper/lower spans progressively narrow portals.
+ a=rd(CL)+rd(CH)+op('LT')+op('IF')+call(QUERY)
+ a+=rd(HIT)+push(0)+op('LT')+op('IF')
+ a+=fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+put(CL,rd(CH))
+ a+=op('ELSE')
+ a+=rd(COUNT)+push(0)+op('EQ')+op('IF')+put(SAVED_FIRST,rd(BEST))+op('EIF')
+ a+=put(COUNT,add(rd(COUNT),push(1)))+put(LASTLINE,rd(HITLINE))
+ a+=put(PF,project(SF))+put(PC,project(SC))
+ a+=fill(0,rd(CL),mn(rd(CH),rd(PF)))+fill(1,mx(rd(CL),rd(PC)),rd(CH))
+ a+=put(CL,mx(rd(CL),rd(PF)))+put(CH,mn(rd(CH),rd(PC)))
+ a+=rd(CL)+rd(CH)+op('LT')+op('IF')
+ # Closed or one-sided portal: mid image and terminate.
+ a+=rd(NEXT)+push(0)+op('LT')+mn(rd(SC),rd(NC))+mx(rd(SF),rd(NF))+op('LTEQ')+op('OR')+op('IF')
+ a+=texture((MB,MW,MH))+fill(2,rd(CL),rd(CH))+put(CL,rd(CH))
+ a+=op('ELSE')
+ a+=put(TF,project(NF))+put(TC,project(NC))
+ # Only draw positive-sized wall strips for a higher floor or lower ceiling.
+ a+=rd(NF)+rd(SF)+op('GT')+op('IF')+texture((LB,LW,LH))+fill(2,rd(CL),mn(rd(CH),rd(TF)))+put(CL,mx(rd(CL),rd(TF)))+op('EIF')
+ a+=rd(NC)+rd(SC)+op('LT')+op('IF')+texture((UB,UW,UH))+fill(2,mx(rd(CL),rd(TC)),rd(CH))+put(CH,mn(rd(CH),rd(TC)))+op('EIF')
+ a+=put(LAST,rd(BEST))+put(SEC,rd(NEXT))+add(rd(SEC),push(INFO_BASE))+op('CALL')
+ a+=op('EIF')+op('EIF')+op('EIF')+op('EIF')
+ f+=define(STEP,a)
+ a=put(OFF,add(rd(COL),push(OFFSETS))+op('RS'))
+ a+=put(DX,sub(rd(C),mul(rd(S),rd(OFF))))+put(DY,add(rd(S),mul(rd(C),rd(OFF))))
+ a+=put(SEC,rd(SEC0))+add(rd(SEC),push(INFO_BASE))+op('CALL')
+ a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))
+ f+=define(RAYSET,a)
+ a=call(RAYSET)
+ # Clear visible-row framebuffer to zero; otherwise each successful span
+ # overwrites it exactly once. Overflow is explicitly visible in debug.
+ for row in range(height):a+=put(PIXBUF+row,push(0))
+ a+=(call(STEP))*MAX_PORTALS
+ a+=rd(CL)+rd(CH)+op('LT')+op('IF')+put(OVERFLOW,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+op('EIF')
+ # Glyph stores a row-major tile. Pixels are already complete palette indices.
+ for row in range(height):a+=add(push(row*TILE),sub(rd(COL),rd(STARTCOL)))+rd(PIXBUF+row)+op('SCFS')
+ a+=put(COL,add(rd(COL),push(1)));f+=define(COLUMN,a)
+ setup=['SVTCA[0]']+op('GETVARIATION')+wr(A)+wr(Y)+wr(X)
+ setup+=put(C,add(rd(A),push(COS))+op('RS'))+put(S,add(rd(A),push(SIN))+op('RS'))
+ setup+=call(NODE_BASE+len(m.nodes)-1)+put(SEC,rd(SEC0))+add(rd(SEC),push(INFO_BASE))+op('CALL')+put(EYE,add(rd(SF),push(41)))
+ def shape(n):
+  p=TTGlyphPen(None)
+  for i in range(n//4):
+   x=i%64*4;y=i//64*4;p.moveTo((x,y));p.lineTo((x+1,y));p.lineTo((x+1,y+1));p.lineTo((x,y+1));p.closePath()
+  return p.glyph()
+ frames={}
+ for strip in range(width//TILE):
+  g=shape(TILE*height);g.program=program(setup+put(TESTONLY,push(0))+put(COL,push(strip*TILE))+put(STARTCOL,push(strip*TILE))+call(COLUMN)*TILE)
+  frames[f'strip{strip}']=g
+ # Debug glyph: run the same portal walking and clipping, but skip raster.
+ # Output first depth, last line ID, traversed boundary count and remaining
+ # vertical window (=0 for complete, >0 for portal-limit exhaustion).
+ debug={}
+ for strip in range(width//TILE):
+  dg=shape(TILE*4);d=setup+put(TESTONLY,push(1))+put(COL,push(strip*TILE))
+  for i in range(TILE):
+   d+=call(RAYSET)+call(STEP)*MAX_PORTALS
+   for j,reg in enumerate((SAVED_FIRST,LASTLINE,COUNT)):d+=push(i*4+j)+rd(reg)+op('SCFS')
+   d+=push(i*4+3)+mx(sub(rd(CH),rd(CL)),push(0))+op('SCFS')+put(COL,add(rd(COL),push(1)))
+  dg.program=program(d);debug[f'debug{strip}']=dg
+ fb=FontBuilder(1024,isTTF=True);fb.setupGlyphOrder(['.notdef']+list(debug)+list(frames));fb.setupCharacterMap({**{0xe330+i:f'debug{i}' for i in range(width//TILE)},**{0xe310+i:f'strip{i}' for i in range(width//TILE)}})
+ fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),**debug,**frames})
+ fb.setupHorizontalMetrics({n:(1024,0) for n in fb.font.getGlyphOrder()});fb.setupHorizontalHeader(ascent=1024,descent=0)
+ fb.setupNameTable({'familyName':'Doom Native TT Portal View','styleName':'Regular'});fb.setupOS2();fb.setupPost()
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]],instances=[]);fb.setupGvar({})
+ prep=[]
+ for i in range(256):prep+=put(COS+i,push(round(math.cos(i*math.tau/256)*64)))+put(SIN+i,push(round(math.sin(i*math.tau/256)*64)))
+ for i in range(width):prep+=put(OFFSETS+i,push(round((2*i+1-width)*49/width)))
+ for tag,asm in [('prep',prep),('fpgm',f)]:
+  table=newTable(tag);table.program=program(asm);fb.font[tag]=table
+ cvt=newTable('cvt ');cvt.values=array('h',list(atlas));fb.font['cvt ']=cvt
+ fb.font['maxp'].maxStackElements=128;fb.font['maxp'].maxStorage=PIXBUF+height;fb.font['maxp'].maxFunctionDefs=LEAF_BASE+len(m.subsectors);fb.font['maxp'].maxSizeOfInstructions=30000
+ fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
+ fb.save(out);print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
+if __name__=='__main__':compile(load(sys.argv[1]),sys.argv[2])

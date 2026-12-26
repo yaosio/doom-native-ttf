@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'src'))
 from wad import load
 import freetype
 m=load(ROOT/'assets/freedoom-e1m1.wad');walls=[(i,m.vertices[m.lines[i].a],m.vertices[m.lines[i].b]) for i in m.static_blockers()]
-f=freetype.Face(str(ROOT/'dist/doom-view.ttf'));f.set_pixel_sizes(16,16)
+f=freetype.Face(str(sys.argv[1] if len(sys.argv)>1 else ROOT/'dist/doom-view.ttf'));f.set_pixel_sizes(16,16)
 flags=freetype.FT_LOAD_NO_AUTOHINT|freetype.FT_LOAD_PEDANTIC
 def mul(a,b):v=a*b;return (abs(v)+32)//64*(1 if v>=0 else -1)
 def cross(a,b,c,d):return a*d-b*c

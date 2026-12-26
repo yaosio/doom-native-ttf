@@ -106,3 +106,32 @@ node tests/verify_wasm.mjs dist/doom-state.ttf dist/doom-view.ttf
 ```
 
 [Open the browser exploration prototype](https://yaosio.github.io/doom-native-ttf/dist/index.html)
+
+## Milestone 3: native Doom-sector portal rendering
+
+The first static view produced texture changes across the whole floor/ceiling
+when the player crossed into a different sector. We replaced it with true
+per-ray sector traversal in `src/native_portal.py`. Instead of marching a ray
+through a spatial grid and looking only for a solid wall, native code identifies
+the initial sector via Doom's BSP, calculates the next exit among that sector's
+oriented boundaries, clips the visible vertical window at each actual
+height-changing portal, and textures the near floor and ceiling, upper/lower
+walls, and solid wall spans. All spans are rasterized to palette pixels inside
+the native font; the host still merely transports the strips.
+
+The map has 1,815 directed sector exits, averaging about 10 per sector
+(maximum 64), rather than repeatedly testing all 1,175 map linedefs.
+Independent CPU comparison: **10,752 exact native portal-ray results,
+up to 18 boundary crossings per ray; 193,536 native indexed pixels
+range-checked.** The earlier static renderer remains in `src/native_view.py`
+for reproducible comparison; the current public view font is the portal
+renderer.
+
+```sh
+python src/native_portal.py assets/freedoom-e1m1.wad dist/doom-view.ttf
+python tests/verify_portals.py
+```
+
+Dynamic doors, masked wall/sprites, weapons, enemy behavior, health, ammo,
+pickups, exits, and directional step height are still in progress. This is
+a native map-exploration prototype, not yet the completed game.
