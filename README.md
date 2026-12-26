@@ -189,3 +189,9 @@ No rendering or game logic was moved out of the font. Parallel speed varies
 by CPU and browser; "Render: single" provides a fallback and comparison.
 The main thread continues reading input and ticking the native simulation
 while workers build a frame, improving control responsiveness.
+
+The browser bundle also includes the exact unmodified stock FreeType WASM
+2.14.3 package and its upstream licenses under `dist/vendor/freetype`. The
+host fetches the binary only once and hands the same bytes to each worker,
+avoiding worker-specific CDN/network initialization. No game engine is
+compiled into that WASM.

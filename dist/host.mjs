@@ -1,10 +1,10 @@
 // Only input, state transport, clock, and palette bitmap transport.
 // The fonts perform every game-state update and pixel computation.
-import initFreeType from 'https://cdn.jsdelivr.net/npm/@zkl2333/freetype-wasm@2.14.3/dist/index.mjs';
+import initFreeType from './vendor/freetype/index.mjs';
 const status=document.querySelector('#status'),canvas=document.querySelector('#view'),ctx=canvas.getContext('2d');
 let W=128,H=96;const TILE=8;
-const ft=await initFreeType(),m=ft.module;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
+const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
 const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=7'),getBytes('doom-view.ttf?v=7'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=7').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const ptr=m._malloc((10+schema.doors)*4);
@@ -45,7 +45,7 @@ function nativeTick(cmd){const begin=performance.now();const use=Number(usePendi
 // Run independent native-font glyphs concurrently, never game logic.
 let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=9',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=10',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -58,7 +58,7 @@ async function initializeWorkers(){
  const slots=[];
  try{
   for(let i=0;i<n;i++)slots.push(workerSlot());
-  await Promise.all(slots.map(async s=>{await s.run({font:'high',bytes:viewBytes});s.loaded.add('high');}));
+  await Promise.all(slots.map(async s=>{await s.run({font:'high',bytes:viewBytes,wasmBytes});s.loaded.add('high');}));
   pool=slots;workerNote="";dirty=true;
  }catch(e){slots.forEach(s=>s.worker.terminate());workerNote=' unavailable: '+e.message;parallel=false;document.querySelector('#parallel').textContent='Render: single';dirty=true;console.warn('Parallel rendering unavailable',e);}finally{workerStarting=false;}
 }
