@@ -1,9 +1,11 @@
 // Worker only transports font inputs and outline pixels. No ray or game code.
 import initFreeType from 'https://cdn.jsdelivr.net/npm/@zkl2333/freetype-wasm@2.14.3/dist/index.mjs';
-const ft=await initFreeType({locateFile:p=>'https://cdn.jsdelivr.net/npm/@zkl2333/freetype-wasm@2.14.3/dist/'+p}),m=ft.module,fonts=new Map(),ptr=m._malloc(128);
-self.onmessage=e=>{
+const ready=initFreeType({locateFile:p=>'https://cdn.jsdelivr.net/npm/@zkl2333/freetype-wasm@2.14.3/dist/'+p}).then(ft=>({ft,m:ft.module,ptr:ft.module._malloc(128)}));
+const fonts=new Map();
+self.onmessage=async e=>{
  const {id,font,bytes,axis,height,tile,first,last}=e.data;
  try{
+  const {ft,m,ptr}=await ready;
   if(bytes){const face=ft.newFace(new Uint8Array(bytes));face.setPixelSize(16);fonts.set(font,face);}
   if(!axis){self.postMessage({id,ready:true});return;}
   const view=fonts.get(font);if(!view)throw Error('Font not loaded');

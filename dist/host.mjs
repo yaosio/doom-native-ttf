@@ -45,11 +45,11 @@ function nativeTick(cmd){const begin=performance.now();const use=Number(usePendi
 // Run independent native-font glyphs concurrently, never game logic.
 let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=8',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=9',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
- return {worker,loaded,run(payload){return new Promise((resolve,reject)=>{const id=++requestId,timer=setTimeout(()=>{queue.delete(id);reject(Error('Renderer worker timed out'));},15000);queue.set(id,{resolve,reject,timer});worker.postMessage({id,...payload});});}};
+ return {worker,loaded,run(payload){return new Promise((resolve,reject)=>{const id=++requestId,timer=setTimeout(()=>{queue.delete(id);reject(Error('Renderer worker timed out'));},30000);queue.set(id,{resolve,reject,timer});worker.postMessage({id,...payload});});}};
 }
 async function initializeWorkers(){
  if(workerStarting||pool.length)return;
