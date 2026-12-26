@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+node_modules/
+*.wad
+!assets/freedoom-e1m1.wad
