@@ -34,10 +34,10 @@ DHEIGHT=917;MISS=918;JITTER=919;TBASE=920;SBASE=921;POINT=922;DOORBASE=1200
 PICKBASE=1220;ENEMYBASE=1240;FLOORBASE=1275;FLASHREG=1290;HURTREG=1291;SPR_LIST=1300;SPR_DEPTH=1900
 (SPRX,SPRY,SPRZ,SPRW,SPRH,SPRA,SPRCOUNT,SPRIDX,SPRPTR,SPRFOR,SPRSIDE,SPRT,SPRU,SPRLO,SPRHI,SPRBT,SPRTP,SPRTX,SPRTY,SPRSHADE,SPRROW,SPRPIX,SPRPX)=range(930,953)
 MASKBASE,MASKW,MASKH,MASKPEG,SAVEX,SAVEY,SAVESEC,ORDER,LASTORDER,BESTORDER=range(954,964)
-E_CURSOR=964;TILEWIDTH=965;TILESTRIDE=966;TINTBASE=967;EXBASE,EYBASE,ESBASE,ALERTBASE=2100,2140,2180,2220
+E_CURSOR=964;TILEWIDTH=965;TILESTRIDE=966;TINTBASE=967;PLANENUM=968;WALLNUM=969;WOFF=970;EXBASE,EYBASE,ESBASE,ALERTBASE=2100,2140,2180,2220
 E_HEAD,E_NEXT,E_COUNT=2300,2490,2600
 WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
-FILL_BASE=8
+FLOORPIX,CEILPIX,WALLPIX=8,9,10
 FLATTEX=15
 SPR_CHECK,SPR_DRAW,SPR_ROW,HUD_ROW,MASK_CHECK,MUZZLE_ROW,TINT_ROW=16,17,18,19,20,21,22
 BND_BASE=23
@@ -165,23 +165,22 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=add(add(rd(TS),mul(flatcoord(CURY),push(2048))),flatcoord(CURX))+op('RCVT')+wr(TV)
  a+=add(add(imm(shadebase),mul(rd(SHADE),push(16384))),rd(TV))+op('RCVT')
  f+=define(FLATTEX,a)
- def flat_sample(sec,texreg,sign):
-  d=sub(rd(EYE),rd(sec)) if sign<0 else sub(rd(sec),rd(EYE))
+ def flat_sample(sign):
+  texreg=FFLAT if sign<0 else CFLAT
   denom=sub(push(height//2),rd(ROW)) if sign<0 else sub(rd(ROW),push(height//2))
-  aa=put(FLDIST,clamp(div(prod(d,push(focal)),mul(mx(denom,push(1)),push(4096))),1,WORLD_FAR))
+  aa=put(FLDIST,clamp(div(rd(PLANENUM),mul(mx(denom,push(1)),push(4096))),1,WORLD_FAR))
   aa+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(FLDIST),push(384))+op('FLOOR'),push(1))),1,7))
   aa+=put(PIX,rd(texreg)+add(rd(X),mul(mul(rd(DX),rd(FLDIST)),push(8)))+add(rd(Y),mul(mul(rd(DY),rd(FLDIST)),push(8)))+call(FLATTEX))
   return aa
- a=rd(MODE)+push(0)+op('EQ')+op('IF')+flat_sample(SF,FFLAT,-1)
- a+=op('ELSE')+rd(MODE)+push(1)+op('EQ')+op('IF')+flat_sample(SC,CFLAT,1)+op('ELSE')
- a+=put(TY,add(rd(EYE),div(prod(sub(rd(ROW),push(height//2)),rd(BEST)),push(focal*256))))
- a+=put(CURY,add(sub(rd(SC),rd(TY)),rd(OY)))
+ finish=rd(POINT)+rd(PIX)+op('SCFS')+put(POINT,add(rd(POINT),rd(TILEWIDTH)))+put(ROW,add(rd(ROW),push(1)))
+ f+=define(FLOORPIX,flat_sample(-1)+finish)
+ f+=define(CEILPIX,flat_sample(1)+finish)
+ a=put(CURY,sub(rd(WOFF),div(rd(WALLNUM),imm(focal*256))))
  a+=put(TV,add(rd(TBASE),mul(tiled(CURY,RY),push(2048)))+op('RCVT'))
- a+=put(PIX,add(rd(SBASE),rd(TV))+op('RCVT'))
- a+=op('EIF')+op('EIF')
- a+=rd(POINT)+rd(PIX)+op('SCFS')+put(POINT,add(rd(POINT),rd(TILEWIDTH)))+put(ROW,add(rd(ROW),push(1)))
- f+=define(FILLPIX,a)
- # Mode, lo, hi. Native loops draw only newly discovered visible spans.
+ a+=put(PIX,add(rd(SBASE),rd(TV))+op('RCVT'))+put(WALLNUM,add(rd(WALLNUM),rd(BEST)))+finish
+ f+=define(WALLPIX,a)
+ # Dispatch and calculate invariant span values once, then use the stock
+ # interpreter's LOOPCALL instead of a recursive binary CALL tree.
  a=wr(HI)+wr(LO)+wr(MODE)
  a+=rd(TESTONLY)+op('NOT')+rd(LO)+rd(HI)+op('LT')+op('AND')+op('IF')
  a+=put(ROW,rd(LO))+put(POINT,add(mul(rd(LO),rd(TILESTRIDE)),sub(rd(COL),rd(STARTCOL))))+put(915,sub(rd(HI),rd(LO)))
@@ -189,13 +188,13 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(CURX,add(rd(U),rd(OX)))+put(RX,rd(TW))+put(RY,rd(TH))
  a+=put(TBASE,add(rd(TB),tiled(CURX,RX)))
  a+=put(SHADE,clamp(sub(rd(LIGHT),mul(div(rd(BEST),push(1536))+op('FLOOR'),push(1))),1,7))
- a+=put(SBASE,add(imm(shadebase),mul(rd(SHADE),push(16384))))+op('EIF')
- for k in reversed(range(7)):
-  n=1<<k;a+=rd(915)+push(n)+op('GTEQ')+op('IF')+call(FILL_BASE+k)+put(915,sub(rd(915),push(n)))+op('EIF')
- a+=op('EIF')
+ a+=put(SBASE,add(imm(shadebase),mul(rd(SHADE),push(16384))))
+ a+=put(WALLNUM,prod(sub(rd(ROW),push(height//2)),rd(BEST)))+put(WOFF,add(sub(rd(SC),rd(EYE)),rd(OY)))
+ a+=rd(915)+push(WALLPIX)+op('LOOPCALL')
+ a+=op('ELSE')+rd(MODE)+push(0)+op('EQ')+op('IF')
+ a+=put(PLANENUM,prod(sub(rd(EYE),rd(SF)),push(focal)))+rd(915)+push(FLOORPIX)+op('LOOPCALL')
+ a+=op('ELSE')+put(PLANENUM,prod(sub(rd(SC),rd(EYE)),push(focal)))+rd(915)+push(CEILPIX)+op('LOOPCALL')+op('EIF')+op('EIF')+op('EIF')
  f+=define(FILLRANGE,a)
- f+=define(FILL_BASE,call(FILLPIX))
- for k in range(1,7):f+=define(FILL_BASE+k,call(FILL_BASE+k-1)*2)
  def fill(mode,lo,hi):return push(mode)+lo+hi+call(FILLRANGE)
  def texture(which):
   return sum((put(t,rd(s)) for t,s in zip((TB,TW,TH),which)),[])
@@ -272,7 +271,6 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a=put(E_CURSOR,add(rd(SEC),push(E_HEAD))+op('RS'))+rd(E_CURSOR)+push(0)+op('GTEQ')+op('IF')+add(rd(SEC),push(E_COUNT))+op('RS')+push(E_ITER)+op('LOOPCALL')+op('EIF')
  f+=define(E_QUERY,a)
  a=[]
- for j in range(len(m.sectors)):a+=put(E_HEAD+j,push(-1))+put(E_COUNT+j,push(0))
  for i in range(len(monster_list)):
   sec=clamp(rd(ESBASE+i),0,len(m.sectors)-1)
   a+=put(E_NEXT+i,add(push(E_HEAD),sec)+op('RS'))+add(push(E_HEAD),sec)+push(i)+op('WS')
@@ -390,10 +388,11 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    x=i%64*4;y=i//64*4;p.moveTo((x,y));p.lineTo((x+1,y));p.lineTo((x+1,y+1));p.lineTo((x,y+1));p.closePath()
   return p.glyph()
  frames={};charmap={}
+ view_base,debug_base,half_base,quarter_base=(0xe310,0xe330,0xe380,0xe3c0) if width<=256 else (0xe500,0xe600,0xe700,0xe800)
  # Prefer eight-column strips; narrower alternate glyphs keep very complex
  # frames within stock FreeType's instruction limit. All use the identical
  # native COLUMN function and same pixel coordinates.
- for tile,base_code,label in ((TILE,0xe310,'strip'),(4,0xe380,'half'),(2,0xe3c0,'quarter')):
+ for tile,base_code,label in ((TILE,view_base,'strip'),(4,half_base,'half'),(2,quarter_base,'quarter')):
   for strip in range(width//tile):
    name=f'{label}{strip}';g=shape(tile*height)
    g.program=program(setup+call(E_INIT)+put(TESTONLY,push(0))+put(TILEWIDTH,push(tile))+put(TILESTRIDE,push(tile*64))+put(COL,push(strip*tile))+put(STARTCOL,push(strip*tile))+call(COLUMN)*tile)
@@ -410,12 +409,13 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    for j,reg in enumerate((SAVED_FIRST,LASTLINE,COUNT)):d+=push(i*4+j)+rd(reg)+op('SCFS')
    d+=push(i*4+3)+add(mx(sub(rd(CH),rd(CL)),push(0)),mul(rd(MISS),push(4096)))+op('SCFS')+put(COL,add(rd(COL),push(1)))
   dg.program=program(d);debug[f'debug{strip}']=dg
- fb=FontBuilder(1024,isTTF=True);fb.setupGlyphOrder(['.notdef']+list(debug)+list(frames));fb.setupCharacterMap({**{0xe330+i:f'debug{i}' for i in range(width//TILE)},**charmap})
+ fb=FontBuilder(1024,isTTF=True);fb.setupGlyphOrder(['.notdef']+list(debug)+list(frames));fb.setupCharacterMap({**{debug_base+i:f'debug{i}' for i in range(width//TILE)},**charmap})
  fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),**debug,**frames})
  fb.setupHorizontalMetrics({n:(1024,0) for n in fb.font.getGlyphOrder()});fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT Portal View','styleName':'Regular'});fb.setupOS2();fb.setupPost()
  fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]+[('FLSH','Pistol flash'),('HURT','Damage flash')]+[(f'E{i:03d}',f'Enemy HP {i}') for i in range(len(monster_list))]+[(f'L{i:03d}',f'Floor {i}') for i in range(len(floors))]+[(f'X{i:03d}',f'Enemy x {i}') for i in range(len(monster_list))]+[(f'Y{i:03d}',f'Enemy y {i}') for i in range(len(monster_list))]+[(f'Q{i:03d}',f'Enemy sector {i}') for i in range(len(monster_list))]+[(f'A{i:03d}',f'Enemy awake {i}') for i in range(len(monster_list))]],instances=[]);fb.setupGvar({})
  prep=[]
+ for j in range(len(m.sectors)):prep+=put(E_HEAD+j,push(-1))+put(E_COUNT+j,push(0))
  for i in range(256):prep+=put(COS+i,push(round(math.cos(i*math.tau/256)*512)))+put(SIN+i,push(round(math.sin(i*math.tau/256)*512)))
  for i in range(width):prep+=put(OFFSETS+i,push(round((2*i+1-width)*392/width)+1))
  for tag,asm in [('prep',prep),('fpgm',f)]:
@@ -423,5 +423,5 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  cvt=newTable('cvt ');cvt.values=array('h',list(atlas));fb.font['cvt ']=cvt
  fb.font['maxp'].maxStackElements=256;fb.font['maxp'].maxStorage=E_COUNT+len(m.sectors);fb.font['maxp'].maxFunctionDefs=E_INIT+1;fb.font['maxp'].maxSizeOfInstructions=30000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
- fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_name('view-schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
+ fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_name('view-schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4,'view_base':view_base,'debug_base':debug_base,'half_base':half_base,'quarter_base':quarter_base}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
 if __name__=='__main__':compile(load(sys.argv[1]),sys.argv[2],*map(int,sys.argv[3:5]))

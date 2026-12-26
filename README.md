@@ -343,3 +343,38 @@ outline units) in short native-font glyph blocks. The licensed WAVs, Git
 object hashes, attribution and reproducible compiler are included. No music
 or commercial Doom recordings are used. The browser still only transports
 the native outline samples to Web Audio.
+
+## Milestone 12: over 5× more pixels at practical speed
+
+The world rasterizer now calculates invariant plane and wall span terms once.
+The exact perspective numerator for a wall is incremented by the same depth
+on each output row; per-pixel rendering uses specialized floor/ceiling/wall
+functions and the native interpreter's bounded LOOPCALL rather than the
+recursive binary call tree. The renderer also initializes static enemy
+bucket storage in prep (verified storage is restored on every glyph).
+The original and optimized font returned all **294,912 identical pixels**
+across a 24-view position/angle test; mean system FreeType time fell from
+163 ms to 76 ms. Tests of preshaded oversized texture banks and 16-column
+tiles were slower and were not shipped.
+
+Four actual quality settings are available: 96×72, 128×96, 192×144, and
+the original Doom 320×200 pixel dimensions. The last is not a scaled 128×96
+image: every one of its 64,000 palette pixels is evaluated by the native
+font. The browser only copies them and displays the classic 4:3 rectangle.
+
+Stock FreeType WASM, 12 matched moving/turning views, one vs four workers:
+
+| Native resolution | Single (ms/frame) | Four workers (ms/frame) |
+|---|---:|---:|
+| 96×72 | 60.5 | 36.9 |
+| 128×96 | 78.7 | 28.9 |
+| 192×144 | 146.8 | 57.3 |
+| 320×200 | 279.4 | 107.4 |
+
+All one-worker and four-worker pixels were equal, with zero fallback glyphs
+needed on this benchmark. Browser/mobile hardware will vary; the measured
+cloud Node WASM results are not a promise of those FPS on every phone.
+
+```sh
+node tests/verify_quality.mjs
+```

@@ -1,13 +1,14 @@
 // Only input, state transport, clock, and palette bitmap transport.
 // The fonts perform every game-state update and pixel computation.
 import initFreeType from './vendor/freetype/index.mjs';
-import {nativeStrip} from './strip-reader.mjs?v=14';
+import {nativeStrip} from './strip-reader.mjs?v=17';
 const status=document.querySelector('#status'),canvas=document.querySelector('#view'),ctx=canvas.getContext('2d');
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema]=await Promise.all([getBytes('doom-state.ttf?v=15'),getBytes('doom-view.ttf?v=14'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=15').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=15'),getBytes('doom-view.ttf?v=17'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=15').then(r=>r.json()),fetch('view-schema.json?v=17').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
+const presets=viewSchema.presets;let qualityIndex=presets.findIndex(p=>p.key===viewSchema.default);const qualityCache=new Map([['high',{face:view,bytes:viewBytes}]]);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
 function axes(font,values){
  for(let i=0;i<values.length;i++)m.setValue(ptr+4*i,Math.round(values[i]*65536),'i32');
@@ -69,9 +70,9 @@ function input(){
 }
 function nativeTick(cmd){const begin=performance.now();const use=Number(usePending||usePointers.size>0||keys.has('KeyE'));usePending=false;const fire=Number(firePending||firePointers.size>0||keys.has('Space'));firePending=false;axes(sim,[...state.slice(0,3),...cmd,use,fire,...state.slice(4)]);const p=Array.from(outline(sim,0xe300,schema.outline_points)).slice(0,schema.state_fields.length);dirty=dirty||p.some((v,i)=>v!==state[i]&&!['tick','cooldown','lastUse'].includes(schema.state_fields[i]));if(p[idx('shot')]!==state[idx('shot')])playEffect('shot');if(p[idx('hurt')]>state[idx('hurt')])playEffect('hurt');state=p;updateHUD(p);blocked=p[3];tickMs=performance.now()-begin;}
 // Run independent native-font glyphs concurrently, never game logic.
-let pool=[],parallel=true,pending=false,generation=0,fastBytes=null,requestId=0,workerNote=" starting",workerStarting=false;
+let pool=[],parallel=true,pending=false,generation=0,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=14',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=17',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -88,23 +89,23 @@ async function initializeWorkers(){
   pool=slots;workerNote="";dirty=true;
  }catch(e){slots.forEach(s=>s.worker.terminate());workerNote=' unavailable: '+e.message;parallel=false;document.querySelector('#parallel').textContent='Render: single';dirty=true;console.warn('Parallel rendering unavailable',e);}finally{workerStarting=false;}
 }
-function serialRender(face,axis,w,h){
- axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,...nativeStrip((ch,n)=>outline(face,ch,n),strip,TILE,h)}));
+function serialRender(face,axis,w,h,bases){
+ axes(face,axis);return Array.from({length:w/TILE},(_,strip)=>({first:strip,last:strip+1,...nativeStrip((ch,n)=>outline(face,ch,n),strip,TILE,h,bases)}));
 }
-async function parallelRender(axis,w,h){
- const font=w===128?'high':'fast',bytes=w===128?viewBytes:fastBytes,cols=w/TILE,n=Math.min(pool.length,cols);
+async function parallelRender(axis,w,h,preset){
+ const font=preset.key,bytes=qualityCache.get(font).bytes,cols=w/TILE,n=Math.min(pool.length,cols);
  return await Promise.all(pool.slice(0,n).map(async(s,i)=>{
-  const first=Math.floor(i*cols/n),last=Math.floor((i+1)*cols/n),payload={font,axis,height:h,tile:TILE,first,last};
+  const first=Math.floor(i*cols/n),last=Math.floor((i+1)*cols/n),payload={font,axis,height:h,tile:TILE,first,last,bases:preset.bases};
   if(!s.loaded.has(font))payload.bytes=bytes;
   const result=await s.run(payload);s.loaded.add(font);return result;
  }));
 }
 function nativeFrame(){
  if(pending)return;pending=true;dirty=false;
- const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(idx('enemy0'),idx('assist'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view;
+ const begin=performance.now(),snapshot=state.slice(),axis=[...snapshot.slice(0,3),...snapshot.slice(7,7+schema.doors),...snapshot.slice(7+schema.doors+8,7+schema.doors+8+schema.pickup_blocks),snapshot[idx('flash')],snapshot[idx('hurt')],...snapshot.slice(idx('enemy0'),idx('assist'))],w=W,h=H,rev=generation,workers=parallel?pool.length:0,face=view,preset=presets[qualityIndex];
  (async()=>{
   try{
-   const chunks=workers?await parallelRender(axis,w,h):serialRender(face,axis,w,h);
+   const chunks=workers?await parallelRender(axis,w,h,preset):serialRender(face,axis,w,h,preset.bases);
    if(rev!==generation){dirty=true;return;}
    const bitmap=ctx.createImageData(w,h);
    for(const chunk of chunks)for(let strip=chunk.first;strip<chunk.last;strip++)for(let y=0;y<h;y++)for(let x=0;x<TILE;x++){
@@ -133,11 +134,16 @@ document.querySelector('#landscape').addEventListener('click',async()=>{
  try{if(screen.orientation?.lock)await screen.orientation.lock('landscape');}
  catch{document.querySelector('#rotate-hint').textContent='Rotate sideways manually; your browser does not permit forced landscape.';}
 });
-let fastView=null,highView=view,qualityBusy=false;
+let qualityBusy=false;
+const labels={fast:'Fast',high:'High',hd:'HD',original:'Original'};
 document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
- try{if(W===128){if(!fastView){fastBytes=await getBytes('doom-view-fast.ttf?v=14');fastView=ft.newFace(fastBytes);fastView.setPixelSize(16);}view=fastView;W=96;H=72;e.target.textContent='Quality: fast';}
- else{view=highView;W=128;H=96;e.target.textContent='Quality: high';}canvas.width=W;canvas.height=H;generation++;dirty=true;}catch(err){status.textContent=String(err);}finally{qualityBusy=false;}
+ const next=(qualityIndex+1)%presets.length,p=presets[next];
+ try{
+  if(!qualityCache.has(p.key)){e.target.textContent='Loading '+p.width+'×'+p.height+'…';const bytes=await getBytes(p.path+'?v=17'),face=ft.newFace(bytes);face.setPixelSize(16);qualityCache.set(p.key,{face,bytes});}
+  qualityIndex=next;view=qualityCache.get(p.key).face;W=p.width;H=p.height;canvas.width=W;canvas.height=H;generation++;dirty=true;
+  e.target.textContent=labels[p.key]+': '+W+'×'+H;document.querySelector('#view-download').href=p.path+'?v=17';document.querySelector('#view-download').textContent='VIEW FONT '+W+'×'+H;
+ }catch(err){status.textContent=String(err);e.target.textContent=labels[presets[qualityIndex].key]+': '+W+'×'+H;}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();
 function loop(now){
