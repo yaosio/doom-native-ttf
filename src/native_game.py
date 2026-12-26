@@ -13,6 +13,7 @@ from fontTools.ttLib import newTable
 from fontTools.ttLib.tables.ttProgram import Program
 from wad import load
 from doors import topology
+from things import pickups
 import json
 def op(s):return [s+'[ ]']
 def push(*v):return ['NPUSHW[ ]' if len(v)>8 else 'PUSHW[ ]',*map(str,v)]
@@ -34,11 +35,15 @@ NX,NY,BLOCKED,OX,OY,DX,DY,C,E,FN,LEN,THRESH,DOT,CR,IX,IY=range(6,22)
 BLOCK_CHECK=0;WALL=1;USE_TEST=2;WALK_TEST=3;CELL_BASE=4;R=16;STEP=12
 USE,KEYS,LASTUSE,WON,CURSEC,OLX,OLY,UC,US,UNUM,UDEN,UUN,UDIST,UDESC,UBEST,USELOCK=range(25,41)
 DOORBASE=600;WAIT=70
+HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK=range(650,658)
+PICKBASE=660;PICKNEW=659
 def mx(a,b):return a+b+op('MAX')
 def mn(a,b):return a+b+op('MIN')
 def wrap(a):return a+push(256)+op('ADD')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')+op('DUP')+push(256)+op('GTEQ')+op('IF')+push(256)+op('SUB')+op('EIF')
 def compile(m,out):
  doors,door_index,actions,walk=topology(m)
+ items=pickups(m);blocks=(len(items)+11)//12;pickup_regs=list(range(PICKBASE,PICKBASE+blocks))
+ stats=[HEALTH,ARMOR,BULLETS,SHELLS,ROCKETS,CELLS,WEAPONS,BACKPACK]
  xs,ys=zip(*m.vertices)
  minx=(min(xs)-64)//64*64;miny=(min(ys)-64)//64*64
  nx=(max(xs)-minx)//64+3;ny=(max(ys)-miny)//64+3
@@ -113,6 +118,7 @@ def compile(m,out):
  nodebase=base+len(defs);leafbase=nodebase+len(m.nodes)
  actionbase=leafbase+len(m.subsectors)
  secactionbase=actionbase+len(actions)
+ pickbase=secactionbase+len(m.sectors)
  def child(c):return leafbase+(c&32767) if c&32768 else nodebase+c
  for j,node in enumerate(m.nodes):
   x,y,dx,dy,*_,right,left=node
@@ -162,6 +168,40 @@ def compile(m,out):
    for q in v:a+=imm(q)
    a+=push(USE_TEST)+op('CALL')
   f+=define(secactionbase+j,a)
+ # Native pickup handling; spatial sector buckets avoid scanning every item.
+ def bit(reg,mask):
+  q=mul(rd(reg)+push(mask)+op('DIV')+op('FLOOR'),push(1))
+  return sub(q,mul(q+push(2)+op('DIV')+op('FLOOR'),push(2)))
+ def setbit(reg,mask):return bit(reg,mask)+push(0)+op('EQ')+op('IF')+put(reg,add(rd(reg),push(mask)))+op('EIF')
+ def cap(reg,limit,amount,bonus=False):
+  L=add(push(limit),mul(rd(BACKPACK),push(limit*64))) if bonus else push(limit)
+  return rd(reg)+L+op('LT')+op('IF')+put(reg,mn(add(rd(reg),push(amount)),L))+put(PICKNEW,push(1))+op('EIF')
+ per_pick=[[] for _ in m.sectors]
+ for i,t in enumerate(items):
+  reg=PICKBASE+i//12;mask=1<<(i%12);ty=t.type
+  # A pickable item remains available unless the native effect succeeds.
+  a=bit(reg,mask)+push(0)+op('EQ')+op('IF')
+  a+=put(C,sub(rd(X),imm(t.x)))+put(E,sub(rd(Y),imm(t.y)))
+  a+=add(prod(rd(C),rd(C)),prod(rd(E),rd(E)))+push(400)+op('LTEQ')+op('IF')+put(PICKNEW,push(0))
+  if ty in (5,6,13):
+   a+=setbit(KEYS,{5:1,6:2,13:4}[ty])+put(PICKNEW,push(1))
+  elif ty in (2011,2012,2013,2014):a+=cap(HEALTH,200 if ty in (2013,2014) else 100,{2011:10,2012:25,2013:100,2014:1}[ty])
+  elif ty==2015:a+=cap(ARMOR,200,1)
+  elif ty in (2018,2019,2023):
+   target=HEALTH if ty==2023 else ARMOR;level=200 if ty==2019 else 100
+   a+=rd(target)+push(level)+op('LT')+op('IF')+put(target,push(level))+put(PICKNEW,push(1))+op('EIF')
+  elif ty in (2007,2008,2010,2046,2047,2048,2049):
+   target,limit,amount={2007:(BULLETS,200,10),2008:(SHELLS,50,4),2010:(ROCKETS,50,1),2046:(ROCKETS,50,5),2047:(CELLS,300,20),2048:(BULLETS,200,50),2049:(SHELLS,50,20)}[ty];a+=cap(target,limit,amount,True)
+  elif ty==8:
+   a+=put(BACKPACK,push(1))+cap(BULLETS,200,10,True)+cap(SHELLS,50,4,True)+cap(ROCKETS,50,1,True)+cap(CELLS,300,20,True)+put(PICKNEW,push(1))
+  elif ty in (2001,2002,2003,2004,2005,2006):
+   weapon={2001:4,2002:8,2003:16,2004:32,2005:64,2006:128}[ty]
+   a+=bit(WEAPONS,weapon)+push(0)+op('EQ')+op('IF')+setbit(WEAPONS,weapon)+put(PICKNEW,push(1))+op('EIF')
+   if ty!=2005:
+    target,limit,amount={2001:(SHELLS,50,8),2002:(BULLETS,200,20),2003:(ROCKETS,50,2),2004:(CELLS,300,40),2006:(CELLS,300,40)}[ty];a+=cap(target,limit,amount,True)
+  a+=rd(PICKNEW)+op('IF')+put(reg,add(rd(reg),push(mask)))+op('EIF')+op('EIF')+op('EIF')
+  per_pick[t.sector]+=a
+ for j,code in enumerate(per_pick):f+=define(pickbase+j,code)
  # Walk triggers intersect the segment of the actual native movement, not
  # the requested motion. A one-shot tag door stays open when triggered.
  a=[]
@@ -183,6 +223,7 @@ def compile(m,out):
  # Native movement: turn, transform forward and strafe through sine/cosine,
  # slide independently on X and Y, returning the new player state.
  a=['SVTCA[0]']+op('GETVARIATION')
+ for reg in reversed(stats+pickup_regs):a+=wr(reg)
  for i in reversed(range(len(doors))):a+=wr(DOORBASE+i)
  for i in (WON,LASTUSE,KEYS,USE,T,S,F,A,Y,X):a+=wr(i)
  a+=put(OLX,rd(X))+put(OLY,rd(Y))
@@ -212,6 +253,8 @@ def compile(m,out):
  a+=put(24,rd(BLOCKED))+put(NX,rd(X))+put(NY,add(rd(Y),rd(23)))+push(BLOCK_CHECK)+op('CALL')
  a+=rd(BLOCKED)+op('NOT')+op('IF')+put(Y,rd(NY))+op('EIF')
  a+=put(BLOCKED,rd(BLOCKED)+rd(24)+op('OR'))
+ # Item collision, key ownership and inventory all update in the font.
+ a+=push(nodebase+len(m.nodes)-1)+op('CALL')+add(rd(CURSEC),push(pickbase))+op('CALL')
  # Use action on rising edge. Find current sector natively and closest usable line.
  a+=rd(USE)+push(0)+op('GT')+rd(LASTUSE)+push(0)+op('EQ')+op('AND')+op('IF')
  a+=push(nodebase+len(m.nodes)-1)+op('CALL')+put(UC,cos)+put(US,sin)+put(UBEST,push(65))+put(USELOCK,push(-1))
@@ -220,7 +263,7 @@ def compile(m,out):
   l=m.lines[lineidx];p,q=m.vertices[l.a],m.vertices[l.b]
   for val in (*p,q[0]-p[0],q[1]-p[1],DOORBASE+j):a+=imm(val)
   a+=push(WALK_TEST)+op('CALL')
- output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)))
+ output=(X,Y,A,BLOCKED,KEYS,USE,WON,*range(DOORBASE,DOORBASE+len(doors)),*stats,*pickup_regs)
  for point,reg in enumerate(output):a+=push(point)+rd(reg)+op('SCFS')
  size=((len(output)+3)//4)*4
  p=TTGlyphPen(None)
@@ -232,14 +275,14 @@ def compile(m,out):
  fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT State Probe','styleName':'Regular'})
  fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]],instances=[])
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle'),('FWDR','Forward'),('STRE','Strafe'),('TURN','Turn'),('USE_','Use input'),('KEYS','Keys'),('LUSE','Last use'),('WON_','Exit state')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'S{i:03d}',f'Stat {i}') for i in range(len(stats))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(blocks)]],instances=[])
  fb.setupGvar({})
  for tag,asm in [('fpgm',f),('prep',prep)]:
   table=newTable(tag);table.program=program(asm);fb.font[tag]=table
- fb.font['maxp'].maxStackElements=64;fb.font['maxp'].maxStorage=DOORBASE+len(doors);fb.font['maxp'].maxFunctionDefs=secactionbase+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=8192
+ fb.font['maxp'].maxStackElements=max(128,10+len(doors)+len(stats)+blocks);fb.font['maxp'].maxStorage=PICKBASE+blocks;fb.font['maxp'].maxFunctionDefs=pickbase+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=8192
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
  fb.save(out)
- Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]},separators=(',',':')))
+ Path(out).with_name('state-schema.json').write_text(json.dumps({'doors':len(doors),'outline_points':size,'start':list(m.start()[:2])+[round(m.start()[2]*256/360)%256],'state_fields':['x','y','angle','blocked','keys','lastUse','won']+[f'door{i}' for i in range(len(doors))]+['health','armor','bullets','shells','rockets','cells','weapons','backpack']+[f'pickup{i}' for i in range(blocks)],'initial':list(m.start()[:2])+[round(m.start()[2]*256/360)%256]+[0,0,0,0]+[0]*len(doors)+[100,0,50,0,0,0,3,0]+[0]*blocks, 'pickup_count':len(items), 'pickup_blocks':blocks},separators=(',',':')))
  print(f'{out}: {Path(out).stat().st_size} bytes; {len(walls)} blocking segments, {len(cells)} cells, {len(defs)} unique cell lists')
 if __name__=='__main__':
  compile(load(sys.argv[1]),sys.argv[2])

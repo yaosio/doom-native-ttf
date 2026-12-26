@@ -195,3 +195,33 @@ The browser bundle also includes the exact unmodified stock FreeType WASM
 host fetches the binary only once and hands the same bytes to each worker,
 avoiding worker-specific CDN/network initialization. No game engine is
 compiled into that WASM.
+
+## Milestone 6: transparent sprites and native pickups
+
+The renderer now uses selected BSD-licensed Freedoom sprites. The native
+font walks the sectors a ray actually crosses, tests billboard intersections,
+clips sprite spans to the current portal opening, then composites transparent
+and opaque texels in depth order. A native pistol overlay uses the same
+transparent atlas. The state font also holds health, armor, ammunition,
+weapon ownership, key ownership and pickup-consumed bitfields: 78 actual
+medium-skill pickups are implemented. The host simply displays those values
+and transports the pickup masks to the rendering font. All 78 actual item
+coordinates tested successfully, with each pickup applying exactly once. A
+second check shows the blue key vanishing from the font-rendered pixels after
+its bit is set. Enemy sprites currently stand still; shooting, enemy AI,
+damage, remaining level specials and full gameplay are upcoming.
+
+```sh
+python src/build_sprite_atlas.py
+python src/native_game.py assets/freedoom-e1m1.wad dist/doom-state.ttf
+python src/native_game_view.py assets/freedoom-e1m1.wad dist/doom-view-fast.ttf 96 72
+python src/native_game_view.py assets/freedoom-e1m1.wad dist/doom-view.ttf 128 96
+python tests/verify_pickups.py
+python tests/verify_game.py
+node tests/verify_game_wasm.mjs
+```
+
+For the previous no-sprite renderer, the matched stock WASM parallel benchmark
+was 157 ms using one worker, 92 ms using two, and 76 ms with four. All 147,456
+pixels matched. The live browser displayed 77 ms at 128×96 with four workers.
+The sprite build adds real work, so its frame time differs.

@@ -14,6 +14,8 @@ from fontTools.ttLib import newTable
 from native_state import op,push,imm,rd,wr,put,add,sub,mul,prod,program,define
 from wad import load
 from doors import topology
+from things import things,pickups
+from struct import iter_unpack
 W,H,TILE=128,96,8
 FAR=16384;WORLD_FAR=4096;MAX_PORTALS=32
 # state registers
@@ -28,10 +30,13 @@ TS,CURX,CURY,RX,RY,MOD,ATX,ATY,TV=range(900,909)
 SAVED_FIRST,TESTONLY,OVERFLOW,TF,TC,LASTLINE=909,910,911,912,913,914
 PIXBUF=1000
 DHEIGHT=917;MISS=918;JITTER=919;TBASE=920;SBASE=921;POINT=922;DOORBASE=1200
+PICKBASE=1220;SPR_LIST=1300;SPR_DEPTH=1900
+(SPRX,SPRY,SPRZ,SPRW,SPRH,SPRA,SPRCOUNT,SPRIDX,SPRPTR,SPRFOR,SPRSIDE,SPRT,SPRU,SPRLO,SPRHI,SPRBT,SPRTP,SPRTX,SPRTY,SPRSHADE,SPRROW,SPRPIX,SPRPX)=range(930,953)
 WALL,QUERY,TEX,FILLPIX,FILLRANGE,STEP,RAYSET,COLUMN=range(8)
 FILL_BASE=8
 FLATTEX=15
-BND_BASE=16
+SPR_CHECK,SPR_DRAW,SPR_ROW,HUD_ROW=16,17,18,19
+BND_BASE=20
 def div(a,b):return a+b+op('DIV')
 def mn(a,b):return a+b+op('MIN')
 def mx(a,b):return a+b+op('MAX')
@@ -41,7 +46,16 @@ def call(n):return push(n)+op('CALL')
 def assign(reg,a):return put(reg,a)
 def compile(m,out,width=W,height=H,atlas_dir=None):
  root=Path(__file__).resolve().parents[1];assets=Path(atlas_dir) if atlas_dir else root/'assets';art=json.loads((assets/'atlas.json').read_text())
- atlas=(assets/'atlas.bin').read_bytes()
+ atlas=list((assets/'atlas.bin').read_bytes())
+ sprite_meta=json.loads((assets/'sprite-atlas.json').read_text())
+ sprite_offset=len(atlas);atlas.extend(x[0] for x in iter_unpack('<H',(assets/'sprite-atlas.bin').read_bytes()))
+ item_list=pickups(m);pickindex={t.source:i for i,t in enumerate(item_list)};pickblocks=(len(item_list)+11)//12
+ sprite_types={int(k):v for k,v in sprite_meta['types'].items()};sprite_tiles=sprite_meta['sprites']
+ sprite_sectors=[[] for _ in m.sectors]
+ for obj in things(m):
+  if obj.type not in sprite_types:continue
+  sprite_sectors[obj.sector].append(obj)
+
  doors,door_index,_,_=topology(m);meta=art['textures'];shadebase=art['shade_base'];fallback=next(iter(meta.values()))
  def tex(n):return meta.get(n,meta.get('STONE',fallback))
  exits=[[] for _ in m.sectors];bound=[]
@@ -62,7 +76,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    nf,nc=(0,0) if n<0 else (m.sectors[n].floor,m.sectors[n].ceiling)
    desc=(i,n,nf,nc,ox,oy,*tex(mids),*tex(upp),*tex(low))
    j=len(bound);bound.append(desc);exits[current].append((*a,dx,dy,round(math.hypot(dx,dy)),BND_BASE+j))
- EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes)
+ EXIT_BASE=BND_BASE+len(bound);INFO_BASE=EXIT_BASE+len(m.sectors);NODE_BASE=INFO_BASE+len(m.sectors);LEAF_BASE=NODE_BASE+len(m.nodes);SPRSEC_BASE=LEAF_BASE+len(m.subsectors)
  focal=round(width*.65)
  # Only outgoing lines of the current sector are tested. Their orientations
  # are normalized with the current sector on the right. den<0 means exit.
@@ -167,12 +181,72 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  def texture(which):
   return sum((put(t,rd(s)) for t,s in zip((TB,TW,TH),which)),[])
  project=lambda z:clamp(add(push(height//2),div(prod(sub(rd(z),rd(EYE)),push(focal)),mul(rd(BEST),push(1024)))),0,height)
+ # Candidate sprites are discovered only in sectors the native ray actually
+ # traverses. Their projected bounds are clipped by the current portal.
+ # A later sprite pass resolves depth between transparent billboards.
+ def sprproject(z):return add(push(height//2),div(prod(sub(z,rd(EYE)),push(focal)),mul(rd(SPRT),push(1024))))
+ a=[]
+ for r in (SPRA,SPRH,SPRW,SPRZ,SPRY,SPRX):a+=wr(r)
+ a+=put(SPRX,sub(rd(SPRX),rd(X)))+put(SPRY,sub(rd(SPRY),rd(Y)))
+ a+=put(SPRFOR,mul(add(mul(rd(SPRX),rd(C)),mul(rd(SPRY),rd(S))),push(8)))
+ a+=put(SPRT,mul(rd(SPRFOR),push(256)))
+ a+=rd(SPRT)+mx(rd(LAST),push(8))+op('GT')+rd(SPRT)+rd(BEST)+op('LT')+op('AND')+rd(SPRCOUNT)+push(75)+op('LT')+op('AND')+op('IF')
+ a+=put(SPRSIDE,mul(sub(mul(rd(SPRY),rd(C)),mul(rd(SPRX),rd(S))),push(8)))
+ a+=put(SPRU,add(sub(mul(mul(rd(OFF),rd(SPRFOR)),push(8)),rd(SPRSIDE)),div(rd(SPRW),push(128))))
+ a+=rd(SPRU)+push(0)+op('GTEQ')+rd(SPRU)+rd(SPRW)+op('LT')+op('AND')+op('IF')
+ a+=put(SPRBT,sprproject(rd(SPRZ)))+put(SPRTP,sprproject(add(rd(SPRZ),rd(SPRH))))
+ a+=put(SPRLO,mx(rd(CL),mx(rd(SPRBT),push(0))))+put(SPRHI,mn(rd(CH),mn(rd(SPRTP),push(height))))
+ a+=rd(SPRLO)+rd(SPRHI)+op('LT')+op('IF')
+ a+=put(SPRTX,clamp(mul(div(prod(rd(SPRU),push(32)),rd(SPRW))+op('FLOOR'),push(1)),0,31))
+ a+=put(SPRSHADE,clamp(sub(rd(LIGHT),mul(div(rd(SPRT),push(1536))+op('FLOOR'),push(1))),1,7))
+ a+=put(SPRPTR,add(push(SPR_LIST),prod(rd(SPRCOUNT),push(7))))
+ for k,v in enumerate((rd(SPRT),add(rd(SPRA),rd(SPRTX)),rd(SPRBT),rd(SPRTP),rd(SPRLO),rd(SPRHI),add(imm(shadebase),mul(rd(SPRSHADE),push(16384))))):a+=add(rd(SPRPTR),push(k))+v+op('WS')
+ a+=put(SPRCOUNT,add(rd(SPRCOUNT),push(1)))+op('EIF')+op('EIF')+op('EIF')
+ f+=define(SPR_CHECK,a)
+ def hasbit(reg,mask):
+  q=mul(div(rd(reg),push(mask))+op('FLOOR'),push(1))
+  return sub(q,mul(div(q,push(2))+op('FLOOR'),push(2)))
+ for j,objects in enumerate(sprite_sectors):
+  code=[]
+  for obj in objects:
+   texid,w,h=sprite_tiles[sprite_types[obj.type]]
+   # The player cannot see its own camera marker; other level objects use
+   # actual sprite dimensions with a common floor anchor.
+   pi=pickindex.get(obj.source)
+   if pi is not None:code+=hasbit(PICKBASE+pi//12,1<<(pi%12))+push(0)+op('EQ')+op('IF')
+   for v in (obj.x,obj.y,m.sectors[j].floor,w,h,sprite_offset+texid):code+=imm(v)
+   code+=call(SPR_CHECK)
+   if pi is not None:code+=op('EIF')
+  f+=define(SPRSEC_BASE+j,code)
+ # Draw one sprite row if the sampled texel is opaque and nearer than
+ # the previous sprite at the same pixel. Geometry was already clipped.
+ a=add(push(SPR_DEPTH),rd(SPRROW))+op('RS')+rd(SPRT)+op('GT')+op('IF')
+ a+=put(SPRTY,clamp(mul(div(prod(sub(rd(SPRTP),rd(SPRROW)),push(32)),mx(sub(rd(SPRTP),rd(SPRBT)),push(1)))+op('FLOOR'),push(1)),0,31))
+ a+=put(SPRPIX,add(rd(SPRA),mul(rd(SPRTY),push(2048)))+op('RCVT'))
+ a+=rd(SPRPIX)+push(256)+op('LT')+op('IF')
+ a+=add(rd(SPRSHADE),rd(SPRPIX))+op('RCVT')+wr(SPRPIX)
+ a+=add(mul(rd(SPRROW),push(TILE*64)),sub(rd(COL),rd(STARTCOL)))+rd(SPRPIX)+op('SCFS')
+ a+=add(push(SPR_DEPTH),rd(SPRROW))+rd(SPRT)+op('WS')+op('EIF')+op('EIF')
+ a+=put(SPRROW,add(rd(SPRROW),push(1)))
+ f+=define(SPR_ROW,a)
+ a=put(SPRPTR,add(push(SPR_LIST),prod(rd(SPRIDX),push(7))))
+ for k,r in enumerate((SPRT,SPRA,SPRBT,SPRTP,SPRLO,SPRHI,SPRSHADE)):a+=put(r,add(rd(SPRPTR),push(k))+op('RS'))
+ a+=put(SPRROW,rd(SPRLO))+sub(rd(SPRHI),rd(SPRLO))+push(SPR_ROW)+op('LOOPCALL')+put(SPRIDX,add(rd(SPRIDX),push(1)))
+ f+=define(SPR_DRAW,a)
+ # The first-person weapon is a native transparent sprite overlay.
+ pistol=sprite_offset+sprite_tiles['pisga0'][0];pw=round(width*.27);ph=round(height*.47);px=width//2-pw//2
+ a=put(SPRTY,clamp(mul(div(prod(sub(push(ph-1),rd(SPRROW)),push(32)),push(ph))+op('FLOOR'),push(1)),0,31))
+ a+=put(SPRPIX,add(add(imm(pistol),rd(SPRTX)),mul(rd(SPRTY),push(2048)))+op('RCVT'))
+ a+=rd(SPRPIX)+push(256)+op('LT')+op('IF')+add(mul(rd(SPRROW),push(TILE*64)),sub(rd(COL),rd(STARTCOL)))+rd(SPRPIX)+op('SCFS')+op('EIF')
+ a+=put(SPRROW,add(rd(SPRROW),push(1)))
+ f+=define(HUD_ROW,a)
  # Render front to back until the entire vertical window is occluded. Solid
  # surfaces terminate a ray; upper/lower spans progressively narrow portals.
  a=rd(CL)+rd(CH)+op('LT')+op('IF')+call(QUERY)
  a+=rd(HIT)+push(0)+op('LT')+op('IF')
  a+=put(MISS,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+put(CL,rd(CH))
  a+=op('ELSE')
+ a+=rd(TESTONLY)+op('NOT')+op('IF')+add(rd(SEC),push(SPRSEC_BASE))+op('CALL')+op('EIF')
  a+=rd(COUNT)+push(0)+op('EQ')+op('IF')+put(SAVED_FIRST,rd(BEST))+op('EIF')
  a+=put(COUNT,add(rd(COUNT),push(1)))+put(LASTLINE,rd(HITLINE))
  a+=put(PF,project(SF))+put(PC,project(SC))
@@ -193,7 +267,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a=put(OFF,add(add(rd(COL),push(OFFSETS))+op('RS'),rd(JITTER)))
  a+=put(DX,sub(rd(C),mul(mul(rd(S),rd(OFF)),push(8))))+put(DY,add(rd(S),mul(mul(rd(C),rd(OFF)),push(8))))
  a+=put(SEC,rd(SEC0))+add(rd(SEC),push(INFO_BASE))+op('CALL')
- a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))+put(MISS,push(0))
+ a+=put(CL,push(0))+put(CH,push(height))+put(LAST,push(0))+put(COUNT,push(0))+put(SAVED_FIRST,push(FAR))+put(LASTLINE,push(-1))+put(OVERFLOW,push(0))+put(MISS,push(0))+put(SPRCOUNT,push(0))
  f+=define(RAYSET,a)
  a=put(JITTER,push(0))+call(RAYSET)
  # Native span fills write their palette indices directly to the output
@@ -203,9 +277,17 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  for jit in (2,-3,5):
   a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+op('EIF')
  a+=rd(CL)+rd(CH)+op('LT')+op('IF')+put(OVERFLOW,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+op('EIF')
+ # Composite sprites after native wall/plane spans are complete.
+ a+=rd(SPRCOUNT)+push(0)+op('GT')+op('IF')
+ for row in range(height):a+=put(SPR_DEPTH+row,push(FAR))
+ a+=put(SPRIDX,push(0))+rd(SPRCOUNT)+push(SPR_DRAW)+op('LOOPCALL')+op('EIF')
+ a+=rd(COL)+push(px)+op('GTEQ')+rd(COL)+push(px+pw)+op('LT')+op('AND')+op('IF')
+ a+=put(SPRTX,clamp(mul(div(prod(sub(rd(COL),push(px)),push(32)),push(pw))+op('FLOOR'),push(1)),0,31))
+ a+=put(SPRROW,push(0))+push(ph,HUD_ROW)+op('LOOPCALL')+op('EIF')
  # Glyph stores a row-major tile; span fills have already written it.
  a+=put(COL,add(rd(COL),push(1)));f+=define(COLUMN,a)
  setup=['SVTCA[0]']+op('GETVARIATION')
+ for i in reversed(range(pickblocks)):setup+=wr(PICKBASE+i)
  for i in reversed(range(len(doors))):setup+=wr(DOORBASE+i)
  setup+=wr(A)+wr(Y)+wr(X)
  setup+=put(C,add(rd(A),push(COS))+op('RS'))+put(S,add(rd(A),push(SIN))+op('RS'))
@@ -235,14 +317,14 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  fb.setupGlyf({'.notdef':TTGlyphPen(None).glyph(),**debug,**frames})
  fb.setupHorizontalMetrics({n:(1024,0) for n in fb.font.getGlyphOrder()});fb.setupHorizontalHeader(ascent=1024,descent=0)
  fb.setupNameTable({'familyName':'Doom Native TT Portal View','styleName':'Regular'});fb.setupOS2();fb.setupPost()
- fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]],instances=[]);fb.setupGvar({})
+ fb.setupFvar(axes=[(tag,-16384,0,16384,label) for tag,label in [('XPOS','Player x'),('YPOS','Player y'),('ANGL','Angle')]+[(f'D{i:03d}',f'Door {i}') for i in range(len(doors))]+[(f'P{i:03d}',f'Pickup bits {i}') for i in range(pickblocks)]],instances=[]);fb.setupGvar({})
  prep=[]
  for i in range(256):prep+=put(COS+i,push(round(math.cos(i*math.tau/256)*512)))+put(SIN+i,push(round(math.sin(i*math.tau/256)*512)))
  for i in range(width):prep+=put(OFFSETS+i,push(round((2*i+1-width)*392/width)+1))
  for tag,asm in [('prep',prep),('fpgm',f)]:
   table=newTable(tag);table.program=program(asm);fb.font[tag]=table
  cvt=newTable('cvt ');cvt.values=array('h',list(atlas));fb.font['cvt ']=cvt
- fb.font['maxp'].maxStackElements=128;fb.font['maxp'].maxStorage=DOORBASE+len(doors);fb.font['maxp'].maxFunctionDefs=LEAF_BASE+len(m.subsectors);fb.font['maxp'].maxSizeOfInstructions=30000
+ fb.font['maxp'].maxStackElements=128;fb.font['maxp'].maxStorage=SPR_DEPTH+height;fb.font['maxp'].maxFunctionDefs=SPRSEC_BASE+len(m.sectors);fb.font['maxp'].maxSizeOfInstructions=30000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
  fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_name('view-schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
 if __name__=='__main__':compile(load(sys.argv[1]),sys.argv[2],*map(int,sys.argv[3:5]))
