@@ -24,6 +24,28 @@
  .buttons button{min-width:66px;min-height:62px;padding:8px;color:#fff;touch-action:manipulation}
  .label{color:#e1eaf0;background:#0d0f12a0;padding:2px;border-radius:3px}
 }
+
+/* Mirrored inward arcs: identical action affordances for either thumb. */
+.dual{--stick-size:118px;--action-size:62px;--arc-gap:20px;gap:4px}
+.control-cluster{position:relative;flex:1 1 0;min-width:0;height:calc(var(--stick-size) + 24px);isolation:isolate;pointer-events:none}
+.control-cluster .stick-area{position:absolute;bottom:0;pointer-events:auto;width:var(--stick-size)}
+.control-cluster .stick{width:var(--stick-size);height:var(--stick-size)}
+.left-cluster .stick-area{left:0}.right-cluster .stick-area{right:0}
+.action{position:absolute;width:var(--action-size);height:var(--action-size);padding:0;border-radius:50%;font-size:13px;font-weight:800;touch-action:none;pointer-events:auto;box-shadow:0 2px 4px #0008;user-select:none;color:#fff}
+.action.fire{top:2px;background:#8f3329;border:2px solid #e17f65}
+.action.use{bottom:2px;background:#2c5b51;border:2px solid #82c0ab}
+.action:disabled{opacity:.68}
+.left-cluster .fire{left:calc(var(--stick-size) - 8px)}
+.left-cluster .use{left:calc(var(--stick-size) + var(--arc-gap))}
+.right-cluster .fire{right:calc(var(--stick-size) - 8px)}
+.right-cluster .use{right:calc(var(--stick-size) + var(--arc-gap))}
+@media(pointer:fine){.dual{--stick-size:90px;--action-size:54px;--arc-gap:16px;max-width:440px}}
+@media(max-width:430px) and (orientation:portrait){.dual{--stick-size:88px;--action-size:54px;--arc-gap:11px;gap:2px}.control-cluster{height:120px}.action.fire{top:1px}.action.use{bottom:3px}}
+@media(pointer:coarse) and (orientation:landscape){
+ .dual{--stick-size:clamp(104px,31vh,148px);--action-size:clamp(56px,16vh,76px);--arc-gap:clamp(12px,5vh,28px);gap:0}
+ .control-cluster{flex:0 0 calc(var(--stick-size) + var(--arc-gap) + var(--action-size));height:calc(var(--stick-size) + 36px)}
+ .action.fire{top:1px}.action.use{bottom:5px}
+}
 </style></head><body><main>
 <header><span>DOOM / NATIVE FONT LAB</span><span class="badge">EARLY PROTOTYPE</span></header>
 <h1>DOOM in TrueType</h1>
@@ -31,9 +53,17 @@
 <div class="screen"><canvas id="view" width="96" height="72" aria-label="Native TrueType first-person map view"></canvas></div>
 <div id="status" role="status">Loading standard FreeType and fonts…</div><div class="top-controls"><button id="landscape">Fullscreen / landscape</button><button id="reset">Restart</button></div><div id="rotate-hint" class="rotate-hint">Rotate your phone sideways for the full game layout.</div>
 <div class="dual" aria-label="Mobile controls">
-<div><div class="label">MOVE / STRAFE</div><div id="left-stick" class="stick" aria-label="Move and strafe virtual stick"><div class="thumb"></div></div></div>
-<div class="right-control"><div class="buttons"><button id="use" disabled title="Doors not implemented yet">USE</button><button id="fire" disabled title="Combat not implemented yet">FIRE</button></div><div class="label">TURN</div><div id="right-stick" class="stick" aria-label="Turn virtual stick"><div class="thumb"></div></div></div>
+<div class="control-cluster left-cluster">
+ <div class="stick-area"><div class="label">MOVE / STRAFE</div><div id="left-stick" class="stick" aria-label="Move and strafe virtual stick"><div class="thumb"></div></div></div>
+ <button class="action fire" data-action="fire" aria-label="Fire, left hand" disabled title="Combat not implemented yet">FIRE</button>
+ <button class="action use" data-action="use" aria-label="Use, left hand" disabled title="Doors not implemented yet">USE</button>
+</div>
+<div class="control-cluster right-cluster">
+ <div class="stick-area"><div class="label">TURN</div><div id="right-stick" class="stick" aria-label="Turn virtual stick"><div class="thumb"></div></div></div>
+ <button class="action fire" data-action="fire" aria-label="Fire, right hand" disabled title="Combat not implemented yet">FIRE</button>
+ <button class="action use" data-action="use" aria-label="Use, right hand" disabled title="Doors not implemented yet">USE</button>
+</div>
 </div>
 <div class="controlbar"><a href="doom-state.ttf" download>STATE FONT</a><a href="doom-view.ttf" download>VIEW FONT</a><a href="https://github.com/yaosio/doom-native-ttf">SOURCE</a></div>
-<p class="footnote">Desktop: WASD move/strafe, left/right arrows turn. Mobile: left stick moves, right stick turns. Fire and Use will activate when the corresponding native gameplay routines are implemented. Original commercial DOOM is not bundled; Freedoom map and graphics are redistributed under their license.</p>
-</main><script type="module" src="host.mjs?v=3"></script></body></html>
+<p class="footnote">Desktop: WASD move/strafe, left/right arrows turn. Mobile: left stick moves, right stick turns. The duplicated Fire and Use buttons support either hand and will activate when the corresponding native gameplay routines are implemented. Original commercial DOOM is not bundled; Freedoom map and graphics are redistributed under their license.</p>
+</main><script type="module" src="host.mjs?v=4"></script></body></html>
