@@ -1,12 +1,12 @@
 // Only input, state transport, clock, and palette bitmap transport.
 // The fonts perform every game-state update and pixel computation.
 import initFreeType from './vendor/freetype/index.mjs';
-import {nativeStrip} from './strip-reader.mjs?v=18';
+import {nativeStrip} from './strip-reader.mjs?v=19';
 const status=document.querySelector('#status'),canvas=document.querySelector('#view'),ctx=canvas.getContext('2d');
 let W=128,H=96;const TILE=8;
 const getBytes=async path=>{const r=await fetch(path);if(!r.ok)throw Error('Cannot load '+path);return new Uint8Array(await r.arrayBuffer());};
 const wasmBytes=await getBytes('vendor/freetype/freetype.wasm');const ft=await initFreeType({wasmBinary:wasmBytes}),m=ft.module;
-const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=18'),getBytes('doom-view.ttf?v=18'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=18').then(r=>r.json()),fetch('view-schema.json?v=18').then(r=>r.json())]);
+const [stateBytes,viewBytes,palette,schema,viewSchema]=await Promise.all([getBytes('doom-state.ttf?v=19'),getBytes('doom-view.ttf?v=19'),fetch('palette.json').then(r=>r.json()),fetch('state-schema.json?v=19').then(r=>r.json()),fetch('view-schema.json?v=19').then(r=>r.json())]);
 const sim=ft.newFace(stateBytes);let view=ft.newFace(viewBytes);sim.setPixelSize(128);view.setPixelSize(16);
 const presets=viewSchema.presets;let qualityIndex=presets.findIndex(p=>p.key===viewSchema.default);const qualityCache=new Map([['high',{face:view,bytes:viewBytes}]]);
 const ptr=m._malloc((schema.state_fields.length+4)*4);
@@ -24,7 +24,7 @@ let assistMode=0;
 const fresh=()=>{const p=schema.initial.slice();p[schema.state_fields.indexOf("assist")]=assistMode;return p;};
 let audioContext=null,soundEnabled=true,soundSamples={},soundBuffers={};
 const audioReady=(async()=>{try{
- const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=18'),fetch('audio-schema.json?v=18').then(r=>r.json())]);
+ const [bytes,meta]=await Promise.all([getBytes('doom-audio.ttf?v=19'),fetch('audio-schema.json?v=19').then(r=>r.json())]);
  const a=ft.newFace(bytes);a.setPixelSize(16);
  for(const [name,e] of Object.entries(meta.effects)){const samples=new Float32Array(e.samples);let offset=0;for(const block of e.blocks){const values=outline(a,block.char,block.points);for(let i=0;i<block.samples;i++)samples[offset++]=values[i]/meta.scale;}if(offset!==e.samples)throw Error('Audio sample count');soundSamples[name]={samples,rate:e.sample_rate||meta.sample_rate};}
  }catch(e){console.warn('Native effects not loaded',e)}})();
@@ -74,7 +74,7 @@ const maxWorkers=Math.min(8,Math.max(2,navigator.hardwareConcurrency||2)),defaul
 const workerModes=[...new Set([defaultWorkers,maxWorkers,Math.min(4,maxWorkers),1])];let workerMode=0,requestedWorkers=defaultWorkers;
 let pool=[],parallel=true,pending=false,generation=0,requestId=0,workerNote=" starting",workerStarting=false;
 function workerSlot(){
- const worker=new Worker(new URL('./view-worker.mjs?v=18',import.meta.url),{type:'module'});
+ const worker=new Worker(new URL('./view-worker.mjs?v=19',import.meta.url),{type:'module'});
  const queue=new Map(),loaded=new Set();
  worker.onmessage=e=>{const p=queue.get(e.data.id);if(!p)return;queue.delete(e.data.id);clearTimeout(p.timer);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data);};
  worker.onerror=e=>{for(const p of queue.values()){clearTimeout(p.timer);p.reject(Error(e.message||'Worker failed'));}queue.clear();};
@@ -147,9 +147,9 @@ document.querySelector('#quality').addEventListener('click',async e=>{
  if(qualityBusy)return;qualityBusy=true;
  const next=(qualityIndex+1)%presets.length,p=presets[next];
  try{
-  if(!qualityCache.has(p.key)){e.target.textContent='Loading '+p.width+'×'+p.height+'…';const bytes=await getBytes(p.path+'?v=18'),face=ft.newFace(bytes);face.setPixelSize(16);qualityCache.set(p.key,{face,bytes});}
+  if(!qualityCache.has(p.key)){e.target.textContent='Loading '+p.width+'×'+p.height+'…';const bytes=await getBytes(p.path+'?v=19'),face=ft.newFace(bytes);face.setPixelSize(16);qualityCache.set(p.key,{face,bytes});}
   qualityIndex=next;view=qualityCache.get(p.key).face;W=p.width;H=p.height;canvas.width=W;canvas.height=H;generation++;dirty=true;
-  e.target.textContent=labels[p.key]+': '+W+'×'+H;document.querySelector('#view-download').href=p.path+'?v=18';document.querySelector('#view-download').textContent='VIEW FONT '+W+'×'+H;
+  e.target.textContent=labels[p.key]+': '+W+'×'+H;document.querySelector('#view-download').href=p.path+'?v=19';document.querySelector('#view-download').textContent='VIEW FONT '+W+'×'+H;
  }catch(err){status.textContent=String(err);e.target.textContent=labels[presets[qualityIndex].key]+': '+W+'×'+H;}finally{qualityBusy=false;}
 });
 let lastTick=performance.now();

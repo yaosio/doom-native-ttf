@@ -411,3 +411,21 @@ native glyphs across workers. It never renders or simulates gameplay itself.
 python tests/verify_enemy_attacks.py
 python tests/verify_combat_replay.py
 ```
+
+## Milestone 14: stop checking occluded geometry
+
+Native portal traversal now stops scheduling groups of four intersection
+steps as soon as the vertical visibility window has closed. Directed
+axis-aligned sector exits are also grouped by normal, skipping all
+back-facing groups at once. Equal-distance intersections retain the original
+descriptor order. No geometry, samples, or image quality were removed.
+
+A native FreeType benchmark replayed 25 camera/state samples from the actual
+complete combat route at 320×200. All 1,600,000 pixels matched the preceding
+build. Mean single-worker time was 175.20 ms before, 159.11 ms with
+direction groups, and 134.74 ms with both optimizations (23.1% less time).
+These are cloud CPU timings, not measured phone FPS.
+
+The compiler emits per-font schema sidecars separately from the four-quality
+browser manifest, preventing a font rebuild from overwriting that manifest.
+Run the all-resolution worker test before publishing a release.

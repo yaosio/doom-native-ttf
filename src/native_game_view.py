@@ -105,7 +105,7 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(UN,cross(sub(rd(AX),rd(X)),sub(rd(AY),rd(Y)),rd(DX),rd(DY))+op('NEG'))
  a+=rd(NUM)+push(0)+op('GT')+rd(UN)+push(0)+op('GTEQ')+op('AND')+rd(UN)+rd(DEN)+op('LT')+op('AND')+op('IF')
  a+=put(ORDER,div(prod(rd(NUM),push(128)),rd(DEN)))
- a+=rd(ORDER)+rd(LASTORDER)+op('GT')+rd(ORDER)+rd(BESTORDER)+op('LT')+op('AND')+op('IF')
+ a+=rd(ORDER)+rd(LASTORDER)+op('GT')+rd(ORDER)+rd(BESTORDER)+op('LT')+rd(ORDER)+rd(BESTORDER)+op('EQ')+rd(DESC)+rd(HIT)+op('LT')+op('AND')+op('OR')+op('AND')+op('IF')
  a+=put(BESTORDER,rd(ORDER))+put(BEST,mx(div(rd(ORDER),push(256)),push(1)))+put(HIT,rd(DESC))+put(U,mul(div(rd(UN),rd(DEN)),rd(LEN)))
  a+=op('EIF')+op('EIF')+op('EIF')
  f=define(WALL,a)
@@ -121,10 +121,22 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
    i=door_index[n];code+=put(DHEIGHT,mn(rd(DOORBASE+i)+op('ABS'),push(doors[i].delta)))+put(NC,add(rd(NC),rd(DHEIGHT)))
   f+=define(BND_BASE+j,code)
  for j,lines in enumerate(exits):
-  code=[]
+  code=[];groups={0:[],1:[],2:[],3:[],4:[]}
   for l in lines:
-   for val in l:code+=imm(val)
-   code+=call(WALL)
+   dx,dy=l[2:4]
+   kind=(1 if dy>0 else 2) if dx==0 else ((3 if dx>0 else 4) if dy==0 else 0)
+   groups[kind].append(l)
+  for kind,ls in groups.items():
+   if not ls:continue
+   if kind:
+    reg=DX if kind<=2 else DY
+    # vertical +Y exits face -X; horizontal +X exits face +Y.
+    test='LT' if kind in (1,4) else 'GT'
+    code+=rd(reg)+push(0)+op(test)+op('IF')
+   for l in ls:
+    for val in l:code+=imm(val)
+    code+=call(WALL)
+   if kind:code+=op('EIF')
   f+=define(EXIT_BASE+j,code)
  for j,sec in enumerate(m.sectors):
   code=put(SF,imm(sec.floor))+put(SC,imm(sec.ceiling))
@@ -354,6 +366,10 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a+=put(LAST,rd(BEST))+put(LASTORDER,rd(BESTORDER))+put(SEC,rd(NEXT))+add(rd(SEC),push(INFO_BASE))+op('CALL')
  a+=op('EIF')+op('EIF')+op('EIF')+op('EIF')
  f+=define(STEP,a)
+ # Stop scheduling groups of four portal tests after the ray is fully occluded.
+ def steps():
+  block=call(STEP)*4
+  return block+(rd(CL)+rd(CH)+op("LT")+op("IF")+block)*(MAX_PORTALS//4-1)+op("EIF")*(MAX_PORTALS//4-1)
  a=put(OFF,add(add(rd(COL),push(OFFSETS))+op('RS'),rd(JITTER)))
  a+=put(DX,sub(rd(C),mul(mul(rd(S),rd(OFF)),push(8))))+put(DY,add(rd(S),mul(mul(rd(C),rd(OFF)),push(8))))
  a+=put(SEC,rd(SEC0))
@@ -371,10 +387,10 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  a=put(JITTER,push(0))+call(RAYSET)
  # Native span fills write their palette indices directly to the output
  # glyph. Any corner retry overwrites the entire column.
- a+=(call(STEP))*MAX_PORTALS
+ a+=steps()
  # Degenerate vertex crossings: retry the entire column with tiny subpixel perturbations.
  for jit in (2,-3,5):
-  a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
+  a+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+steps()+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
  a+=rd(CL)+rd(CH)+op('LT')+op('IF')+put(OVERFLOW,push(1))+fill(0,rd(CL),mn(rd(CH),push(height//2)))+fill(1,mx(rd(CL),push(height//2)),rd(CH))+op('EIF')
  # Composite sprites after native wall/plane spans are complete.
  a+=rd(SPRCOUNT)+push(0)+op('GT')+op('IF')
@@ -426,8 +442,8 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  for strip in range(width//TILE):
   dg=shape(TILE*4);d=setup+put(TESTONLY,push(1))+put(COL,push(strip*TILE))
   for i in range(TILE):
-   d+=put(JITTER,push(0))+call(RAYSET)+call(STEP)*MAX_PORTALS
-   for jit in (2,-3,5):d+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+call(STEP)*MAX_PORTALS+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
+   d+=put(JITTER,push(0))+call(RAYSET)+steps()
+   for jit in (2,-3,5):d+=rd(MISS)+op('IF')+put(JITTER,push(jit))+call(RAYSET)+steps()+put(X,rd(SAVEX))+put(Y,rd(SAVEY))+op('EIF')
    for j,reg in enumerate((SAVED_FIRST,LASTLINE,COUNT)):d+=push(i*4+j)+rd(reg)+op('SCFS')
    d+=push(i*4+3)+add(mx(sub(rd(CH),rd(CL)),push(0)),mul(rd(MISS),push(4096)))+op('SCFS')+put(COL,add(rd(COL),push(1)))
   dg.program=program(d);debug[f'debug{strip}']=dg
@@ -445,5 +461,5 @@ def compile(m,out,width=W,height=H,atlas_dir=None):
  cvt=newTable('cvt ');cvt.values=array('h',list(atlas));fb.font['cvt ']=cvt
  fb.font['maxp'].maxStackElements=384;fb.font['maxp'].maxStorage=PBASE+PROJECTILES*P_FIELDS;fb.font['maxp'].maxFunctionDefs=P_QUERY+1;fb.font['maxp'].maxSizeOfInstructions=30000
  fb.font.recalcTimestamp=False;fb.font['head'].created=fb.font['head'].modified=3880992000
- fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_name('view-schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4,'view_base':view_base,'debug_base':debug_base,'half_base':half_base,'quarter_base':quarter_base}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
+ fb.save(out);Path(out).with_name('palette.json').write_text(json.dumps(art['palette'],separators=(',',':')));Path(out).with_suffix('.schema.json').write_text(json.dumps({'width':width,'height':height,'tile':TILE,'door_count':len(doors),'depth_scale':4,'view_base':view_base,'debug_base':debug_base,'half_base':half_base,'quarter_base':quarter_base}));print('native portal font',out,Path(out).stat().st_size,'directed exits',len(bound),'max exits',max(map(len,exits)))
 if __name__=='__main__':compile(load(sys.argv[1]),sys.argv[2],*map(int,sys.argv[3:5]))

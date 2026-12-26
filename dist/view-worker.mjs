@@ -1,6 +1,6 @@
 // Worker only transports font inputs and outline pixels. No ray or game code.
 import initFreeType from './vendor/freetype/index.mjs';
-import {nativeStrip} from './strip-reader.mjs?v=18';
+import {nativeStrip} from './strip-reader.mjs?v=19';
 let ready=null;
 const fonts=new Map();
 self.onmessage=async e=>{
